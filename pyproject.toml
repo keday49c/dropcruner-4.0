@@ -3,53 +3,35 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dropcruner-4.0"
+name = "dropcruner-4-0"
 version = "4.0.0"
 description = "E-Commerce Quant Hedge Fund Autônomo - Automação de Dropshipping com CrewAI, Shopify e Stripe"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
+requires-python = ">=3.10,<=3.13"
 authors = [
     {name = "DropCruner Team"}
 ]
 
 dependencies = [
-    "crewai>=0.80.0",
-    "crewai-tools>=0.14.0",
-    "shopifyapi>=12.0.0",
-    "stripe>=8.0.0",
+    "crewai[tools]>=0.100.0",
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
     "requests>=2.31.0",
-    "pandas>=2.0.0",
-    "numpy>=1.24.0",
     "loguru>=0.7.0",
-    "schedule>=1.2.0",
-    "tenacity>=8.2.0",
     "httpx>=0.27.0",
     "rich>=13.0.0",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "pytest>=7.4.0",
-    "pytest-cov>=4.1.0",
-    "pytest-asyncio>=0.21.0",
-    "black>=23.7.0",
-    "ruff>=0.1.0",
-    "mypy>=1.5.0",
-]
+[project.scripts]
+dropcruner_4_0 = "dropcruner_4_0.main:run"
+run_crew = "dropcruner_4_0.main:run"
+train = "dropcruner_4_0.main:train"
+replay = "dropcruner_4_0.main:replay"
+test_crew = "dropcruner_4_0.main:test"
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
+[tool.crewai]
+type = "crew"
 
-[tool.black]
-line-length = 100
-target-version = ["py311"]
-
-[tool.ruff]
-line-length = 100
-target-version = "py311"
+[tool.setuptools.packages.find]
+where = ["src"]

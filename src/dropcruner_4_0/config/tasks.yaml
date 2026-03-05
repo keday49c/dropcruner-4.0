@@ -1,0 +1,116 @@
+alpha_hunt_task:
+  description: >
+    Execute uma varredura completa de mercado para identificar produtos com
+    alto potencial de lucro em dropshipping. Siga estes passos:
+
+    1. Pesquise as principais tendências de produtos em categorias como:
+       tecnologia, saúde e beleza, casa e jardim, fitness, pets, acessórios.
+    2. Para cada tendência identificada, analise o Google Shopping para obter
+       dados de preço médio, número de concorrentes e faixa de preço.
+    3. Obtenha o volume de busca para as keywords principais de cada produto.
+    4. Para cada produto candidato, compile os seguintes dados:
+       - Nome do produto e nicho
+       - Volume de busca mensal estimado
+       - Velocidade de tendência (crescente/estável/decrescente)
+       - Preço médio de venda no mercado
+       - Custo estimado do fornecedor
+       - Número de concorrentes diretos
+       - Potencial de margem bruta (%)
+    5. Classifique os produtos do mais promissor ao menos promissor.
+    6. Retorne os top 20 produtos candidatos com todos os dados compilados.
+  expected_output: >
+    Uma lista JSON estruturada com os top 20 produtos candidatos, cada um contendo:
+    name, keyword, niche, search_volume, trend_velocity (0-100),
+    avg_sell_price, estimated_cost, competitor_count, margin_potential (%),
+    e uma breve justificativa da oportunidade.
+  agent: alpha_hunter
+
+risk_analysis_task:
+  description: >
+    Avalie o risco de cada produto candidato recebido do Alpha Hunter.
+    Calcule o Product Alpha Score (PAS) para cada produto usando os 5 fatores:
+    1. Velocidade de tendência (peso 1.0)
+    2. Volume de busca (peso 1.0)
+    3. Potencial de margem (peso 1.0)
+    4. Índice de saturação (peso 1.0)
+    5. Risco logístico (peso 1.0)
+    Classifique cada produto em tiers: aggressive (PAS >= 75), test (PAS >= 50), discard (PAS < 50).
+  expected_output: >
+    Lista JSON com cada produto contendo: name, pas_score, tier (aggressive/test/discard),
+    risk_factors, recommendation.
+  agent: risk_quant
+  context:
+    - alpha_hunt_task
+
+portfolio_allocation_task:
+  description: >
+    Aloque capital entre os produtos aprovados pelo Risk Quant.
+    Use Kelly Criterion para dimensionar posições e princípios de Markowitz
+    para diversificação. Considere a alocação: 40% reinvestimento,
+    30% expansão, 20% reserva, 10% buffer.
+  expected_output: >
+    Plano de alocação JSON com: product_allocations (nome, capital, percentual),
+    total_capital_deployed, diversification_score, expected_portfolio_return.
+  agent: portfolio_manager
+  context:
+    - risk_analysis_task
+
+store_deployment_task:
+  description: >
+    Publique os produtos aprovados e alocados nas lojas Shopify.
+    Para cada produto: crie a listagem com título otimizado, descrição SEO,
+    preço conforme alocação, variantes e imagens.
+  expected_output: >
+    Relatório JSON de deploy com: products_deployed, shopify_product_ids,
+    deployment_status, errors_if_any.
+  agent: store_deployment
+  context:
+    - portfolio_allocation_task
+
+pricing_optimization_task:
+  description: >
+    Otimize os preços de todos os produtos deployados.
+    Analise preços de concorrentes, calcule o preço ótimo considerando
+    margem e competitividade, e atualize no Shopify.
+  expected_output: >
+    Relatório JSON com: products_updated, avg_price_change,
+    estimated_margin_impact, pricing_strategy_summary.
+  agent: pricing_arbitrage
+  context:
+    - store_deployment_task
+
+conversion_optimization_task:
+  description: >
+    Otimize as páginas de produto para maximizar conversão.
+    Analise métricas de conversão, identifique pontos de atrito
+    e implemente melhorias de copy, layout e CTAs.
+  expected_output: >
+    Relatório JSON com: pages_optimized, changes_made,
+    estimated_conversion_improvement, recommendations.
+  agent: conversion_optimization
+  context:
+    - pricing_optimization_task
+
+finance_control_task:
+  description: >
+    Execute o controle financeiro do ciclo.
+    Verifique saldo Stripe, processe transações pendentes,
+    calcule P&L e execute alocação de lucros.
+  expected_output: >
+    Relatório financeiro JSON com: stripe_balance, daily_revenue,
+    daily_costs, daily_profit, allocation_executed.
+  agent: finance_controller
+  context:
+    - conversion_optimization_task
+
+system_monitoring_task:
+  description: >
+    Execute monitoramento completo do sistema.
+    Teste conectividade com APIs, verifique status de lojas,
+    analise métricas em busca de anomalias e gere relatório de saúde.
+  expected_output: >
+    Relatório de saúde JSON com: overall_score (0-100), api_status,
+    store_status, anomalies, recommendations.
+  agent: black_swan_monitor
+  context:
+    - finance_control_task
