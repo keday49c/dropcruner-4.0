@@ -55,8 +55,8 @@ def validate_environment() -> bool:
         issues.append("SHOPIFY_STORE_URL não configurado")
     if not settings.stripe.secret_key:
         issues.append("STRIPE_SECRET_KEY não configurado")
-    if not settings.serpapi.api_key:
-        issues.append("SERPAPI_API_KEY não configurado")
+    if not settings.serply.api_key:
+        issues.append("SERPLY_API_KEY não configurado")
 
     if issues:
         logger.warning("Problemas de configuração detectados:")
@@ -91,14 +91,14 @@ def test_connections() -> dict:
         results["shopify"] = False
         logger.error(f"Shopify: {e}")
 
-    # Teste SERPAPI
+    # Teste Serply API
     try:
-        from infrastructure.serpapi_client import SerpAPIClient
-        client = SerpAPIClient()
-        results["serpapi"] = client.test_connection()
+        from infrastructure.serply_client import SerplyClient
+        client = SerplyClient()
+        results["serply"] = client.test_connection()
     except Exception as e:
-        results["serpapi"] = False
-        logger.error(f"SERPAPI: {e}")
+        results["serply"] = False
+        logger.error(f"Serply: {e}")
 
     return results
 

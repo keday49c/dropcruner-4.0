@@ -8,7 +8,7 @@ Sistema autônomo de automação de dropshipping que opera como um hedge fund qu
 ┌─────────────────────────────────────────────────────────────┐
 │                    DropCruner 4.0                            │
 ├─────────────────────────────────────────────────────────────┤
-│  Camada 1: Data Intelligence (Alpha Hunter + SERPAPI)       │
+│  Camada 1: Data Intelligence (Alpha Hunter + Serply API)   │
 │  Camada 2: Risk Quantification (Risk Quant + PAS Model)    │
 │  Camada 3: Portfolio Management (Kelly Criterion)           │
 │  Camada 4: Multi-Store Execution (Shopify Deploy)          │
@@ -22,7 +22,7 @@ Sistema autônomo de automação de dropshipping que opera como um hedge fund qu
 
 | Agente | Função | Ferramentas |
 |--------|--------|-------------|
-| Alpha Hunter | Detecta oportunidades de produtos | SERPAPI, Google Trends |
+| Alpha Hunter | Detecta oportunidades de produtos | Serply API (Search, Shopping, News) |
 | Risk Quant | Calcula PAS e classifica risco | Modelo PAS, Análise de saturação |
 | Portfolio Manager | Aloca capital otimizado | Kelly Criterion, Rebalanceamento |
 | Store Deployment | Publica produtos no Shopify | Shopify Admin API |
@@ -47,6 +47,14 @@ PAS = (Trend Velocity × Search Volume × Margin Potential) ÷ (Saturation Index
 - **30%** Expansão de lojas e nichos
 - **20%** Reserva estratégica
 - **10%** Buffer operacional
+
+## APIs Integradas
+
+- **Serply API** (https://api.serply.io/v1) — Busca Google, Shopping, News
+  - Auth: Header `X-Api-Key`
+  - Endpoints: `/search/{query}`, `/product/search/{query}`, `/news/{query}`
+- **Shopify Admin API** — Gestão de lojas e produtos
+- **Stripe API** — Pagamentos e finanças
 
 ## Instalação
 
@@ -91,6 +99,18 @@ python main.py --test
 python main.py --validate
 ```
 
+## Makefile
+
+```bash
+make install    # Instalar dependências
+make test       # Testar conexões
+make validate   # Validar ambiente
+make run        # Executar ciclo completo
+make schedule   # Modo agendado
+make webhook    # Iniciar servidor de webhooks
+make clean      # Limpar cache
+```
+
 ## Webhook Server
 
 ```bash
@@ -107,6 +127,7 @@ uvicorn webhook_server:app --host 0.0.0.0 --port 8000
 dropcruner-4.0/
 ├── main.py                 # Ponto de entrada principal
 ├── webhook_server.py       # Servidor de webhooks
+├── Makefile                # Comandos utilitários
 ├── config/
 │   ├── settings.py         # Configurações centrais
 │   ├── constants.py        # Constantes do sistema
@@ -128,19 +149,27 @@ dropcruner-4.0/
 ├── infrastructure/
 │   ├── shopify_api.py      # Cliente Shopify
 │   ├── stripe_api.py       # Cliente Stripe
-│   ├── serpapi_client.py   # Cliente SERPAPI
+│   ├── serply_client.py    # Cliente Serply API (novo)
 │   └── browserbase_client.py
 ├── crew/
 │   ├── crew_config.py      # Configuração da Crew
 │   └── tasks.py            # Tarefas adicionais
 ├── tests/
-├── data/
-├── logs/
 ├── requirements.txt
 ├── Dockerfile
 ├── docker-compose.yml
 └── .env.example
 ```
+
+## Variáveis de Ambiente
+
+| Variável | Descrição |
+|----------|-----------|
+| SHOPIFY_STORE_URL | URL da loja Shopify |
+| SHOPIFY_ACCESS_TOKEN | Token de acesso Shopify |
+| STRIPE_SECRET_KEY | Chave secreta Stripe |
+| SERPLY_API_KEY | Chave da Serply API |
+| OPENAI_API_KEY | Chave OpenAI (para CrewAI) |
 
 ## Licença
 

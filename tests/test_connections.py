@@ -46,17 +46,17 @@ def test_shopify_connection():
         return False
 
 
-def test_serpapi_connection():
-    """Testa conexão com SERPAPI."""
-    print("Testando SERPAPI...")
+def test_serply_connection():
+    """Testa conexão com Serply API."""
+    print("Testando Serply API...")
     try:
-        from infrastructure.serpapi_client import SerpAPIClient
-        client = SerpAPIClient()
+        from infrastructure.serply_client import SerplyClient
+        client = SerplyClient()
         result = client.test_connection()
-        print(f"  SERPAPI: {'OK' if result else 'FALHA'}")
+        print(f"  Serply: {'OK' if result else 'FALHA'}")
         return result
     except Exception as e:
-        print(f"  SERPAPI: ERRO - {e}")
+        print(f"  Serply: ERRO - {e}")
         return False
 
 
@@ -69,7 +69,7 @@ def main():
     results = {
         "stripe": test_stripe_connection(),
         "shopify": test_shopify_connection(),
-        "serpapi": test_serpapi_connection(),
+        "serply": test_serply_connection(),
     }
 
     print("\n" + "=" * 50)

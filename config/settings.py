@@ -29,9 +29,13 @@ class StripeConfig(BaseModel):
     webhook_secret: str = Field(default_factory=lambda: os.getenv("STRIPE_WEBHOOK_SECRET", ""))
 
 
-class SerpAPIConfig(BaseModel):
-    """Configurações da SERPAPI."""
-    api_key: str = Field(default_factory=lambda: os.getenv("SERPAPI_API_KEY", ""))
+class SerplyConfig(BaseModel):
+    """Configurações da Serply API (substituto da SERPAPI)."""
+    api_key: str = Field(default_factory=lambda: os.getenv("SERPLY_API_KEY", ""))
+
+
+# Alias para compatibilidade
+SerpAPIConfig = SerplyConfig
 
 
 class RiskConfig(BaseModel):
@@ -90,10 +94,15 @@ class Settings(BaseModel):
     """Configuração principal que agrega todas as sub-configurações."""
     shopify: ShopifyConfig = Field(default_factory=ShopifyConfig)
     stripe: StripeConfig = Field(default_factory=StripeConfig)
-    serpapi: SerpAPIConfig = Field(default_factory=SerpAPIConfig)
+    serply: SerplyConfig = Field(default_factory=SerplyConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
     capital: CapitalAllocationConfig = Field(default_factory=CapitalAllocationConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
+
+    @property
+    def serpapi(self):
+        """Alias para compatibilidade — aponta para settings.serply."""
+        return self.serply
 
 
 # Instância global de configurações

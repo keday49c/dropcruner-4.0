@@ -64,14 +64,19 @@ AGENT_FINANCE_CONTROLLER = "finance_controller"
 AGENT_BLACK_SWAN_MONITOR = "black_swan_monitor"
 
 # =============================================
-# SERPAPI - Parâmetros de Busca
+# Serply API - Parâmetros de Busca
 # =============================================
+SERPLY_DEFAULT_COUNTRY = "br"
+SERPLY_DEFAULT_LANGUAGE = "pt"
+SERPLY_MAX_RESULTS = 100
+
+# Aliases para compatibilidade com código legado
 SERPAPI_ENGINE_GOOGLE = "google"
 SERPAPI_ENGINE_GOOGLE_TRENDS = "google_trends"
 SERPAPI_ENGINE_GOOGLE_SHOPPING = "google_shopping"
-SERPAPI_DEFAULT_COUNTRY = "br"
-SERPAPI_DEFAULT_LANGUAGE = "pt"
-SERPAPI_MAX_RESULTS = 100
+SERPAPI_DEFAULT_COUNTRY = SERPLY_DEFAULT_COUNTRY
+SERPAPI_DEFAULT_LANGUAGE = SERPLY_DEFAULT_LANGUAGE
+SERPAPI_MAX_RESULTS = SERPLY_MAX_RESULTS
 
 # =============================================
 # Limites Operacionais

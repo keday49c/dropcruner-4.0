@@ -3,7 +3,7 @@ DropCruner 4.0 - Alpha Engine
 Motor de detecção de oportunidades e cálculo do Product Alpha Score (PAS).
 
 O Alpha Engine é responsável por:
-1. Receber dados brutos de tendência (SERPAPI)
+1. Receber dados brutos de tendência (Serply API)
 2. Calcular o PAS para cada produto candidato
 3. Classificar produtos em tiers (aggressive, test, discard)
 4. Gerar sinais de entrada para o Portfolio Engine
@@ -34,14 +34,14 @@ class ProductTier(str, Enum):
 
 @dataclass
 class TrendData:
-    """Dados brutos de tendência coletados via SERPAPI."""
+    """Dados brutos de tendência coletados via Serply API."""
     keyword: str
     search_volume: float
     trend_velocity: float
     competition_level: float
     cpc_estimate: float
     related_keywords: list[str] = field(default_factory=list)
-    source: str = "serpapi"
+    source: str = "serply"
     collected_at: datetime = field(default_factory=datetime.utcnow)
 
 

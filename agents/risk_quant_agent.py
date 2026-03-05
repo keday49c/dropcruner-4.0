@@ -91,9 +91,9 @@ def assess_market_saturation(keyword: str) -> str:
     Avalia a saturação de mercado para um produto/keyword.
     Retorna índice de saturação, densidade de anúncios e número de competidores.
     """
-    from infrastructure.serpapi_client import SerpAPIClient
+    from infrastructure.serply_client import SerplyClient
 
-    client = SerpAPIClient()
+    client = SerplyClient()
     try:
         results = client.analyze_competition(keyword)
         return json.dumps(results, indent=2, default=str)

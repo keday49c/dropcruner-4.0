@@ -2,7 +2,7 @@
 DropCruner 4.0 - Alpha Hunter Agent
 Agente responsável por detectar oportunidades de produtos com alto potencial.
 
-Utiliza SERPAPI para identificar tendências emergentes e produtos em ascensão,
+Utiliza Serply API para identificar tendências emergentes e produtos em ascensão,
 alimentando o Alpha Engine com dados brutos para cálculo do PAS.
 """
 
@@ -20,12 +20,12 @@ logger = get_agent_logger("alpha_hunter")
 @tool("search_trending_products")
 def search_trending_products(query: str, category: str = "general") -> str:
     """
-    Busca produtos em tendência usando SERPAPI.
+    Busca produtos em tendência usando Serply API.
     Retorna dados de volume de busca, tendência e competição.
     """
-    from infrastructure.serpapi_client import SerpAPIClient
+    from infrastructure.serply_client import SerplyClient
 
-    client = SerpAPIClient()
+    client = SerplyClient()
     try:
         results = client.search_trends(query, category)
         return json.dumps(results, indent=2, default=str)
@@ -40,9 +40,9 @@ def analyze_google_shopping(product_keyword: str) -> str:
     Analisa produtos no Google Shopping para obter dados de preço,
     concorrência e saturação de mercado.
     """
-    from infrastructure.serpapi_client import SerpAPIClient
+    from infrastructure.serply_client import SerplyClient
 
-    client = SerpAPIClient()
+    client = SerplyClient()
     try:
         results = client.search_shopping(product_keyword)
         return json.dumps(results, indent=2, default=str)
@@ -57,15 +57,32 @@ def get_search_volume(keywords: str) -> str:
     Obtém volume de busca e métricas de interesse para uma lista de keywords.
     Keywords devem ser separadas por vírgula.
     """
-    from infrastructure.serpapi_client import SerpAPIClient
+    from infrastructure.serply_client import SerplyClient
 
-    client = SerpAPIClient()
+    client = SerplyClient()
     keyword_list = [k.strip() for k in keywords.split(",")]
     try:
         results = client.get_search_volumes(keyword_list)
         return json.dumps(results, indent=2, default=str)
     except Exception as e:
         logger.error(f"Erro ao obter volumes de busca: {e}")
+        return json.dumps({"error": str(e)})
+
+
+@tool("search_news")
+def search_news(query: str) -> str:
+    """
+    Busca notícias relacionadas a um produto ou tendência.
+    Retorna notícias recentes para análise de mercado.
+    """
+    from infrastructure.serply_client import SerplyClient
+
+    client = SerplyClient()
+    try:
+        results = client.search_news(query)
+        return json.dumps(results, indent=2, default=str)
+    except Exception as e:
+        logger.error(f"Erro na busca de notícias: {e}")
         return json.dumps({"error": str(e)})
 
 
@@ -87,7 +104,7 @@ def create_alpha_hunter_agent() -> Agent:
             "em identificação de produtos vencedores. Você nunca recomenda um produto sem "
             "dados quantitativos sólidos para suportar a decisão."
         ),
-        tools=[search_trending_products, analyze_google_shopping, get_search_volume],
+        tools=[search_trending_products, analyze_google_shopping, get_search_volume, search_news],
         verbose=True,
         allow_delegation=False,
         max_iter=10,

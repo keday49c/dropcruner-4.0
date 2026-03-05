@@ -19,10 +19,10 @@ def analyze_competitor_prices(product_keyword: str) -> str:
     Analisa preços de concorrentes para um produto específico.
     Retorna preço médio, mínimo, máximo e distribuição de preços.
     """
-    from infrastructure.serpapi_client import SerpAPIClient
+    from infrastructure.serply_client import SerplyClient
 
     try:
-        client = SerpAPIClient()
+        client = SerplyClient()
         results = client.search_shopping(product_keyword)
 
         prices = []

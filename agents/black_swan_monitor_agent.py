@@ -50,13 +50,13 @@ def check_system_health(params: str = "{}") -> str:
         health["alerts"].append(f"Stripe API indisponível: {e}")
         health["overall_status"] = "degraded"
 
-    # Check SERPAPI
+    # Check Serply API
     try:
-        from infrastructure.serpapi_client import SerpAPIClient
-        client = SerpAPIClient()
-        health["checks"]["serpapi"] = {"status": "ok" if client.api_key else "no_key"}
+        from infrastructure.serply_client import SerplyClient
+        client = SerplyClient()
+        health["checks"]["serply"] = {"status": "ok" if client.api_key else "no_key"}
     except Exception as e:
-        health["checks"]["serpapi"] = {"status": "error", "error": str(e)}
+        health["checks"]["serply"] = {"status": "error", "error": str(e)}
 
     if len(health["alerts"]) >= 2:
         health["overall_status"] = "critical"
@@ -243,7 +243,7 @@ def create_black_swan_monitor_task(agent: Agent, context_tasks: list = None) -> 
     return Task(
         description=(
             "Execute verificação completa de saúde e segurança do sistema:\n\n"
-            "1. Verifique a saúde de todas as APIs (Shopify, Stripe, SERPAPI).\n"
+            "1. Verifique a saúde de todas as APIs (Shopify, Stripe, Serply).\n"
             "2. Verifique o status de todas as lojas do cluster.\n"
             "3. Analise métricas recentes em busca de anomalias.\n"
             "4. Se anomalias forem detectadas, acione o plano de contingência.\n"
