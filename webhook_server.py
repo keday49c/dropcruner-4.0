@@ -61,7 +61,9 @@ async def stripe_webhook(request: Request):
         raise HTTPException(status_code=400, detail="Invalid signature")
 
     event_type = event.get("type", "")
-    event_data = event.get("data", {})
+    # O objeto do evento Stripe fica em data.object (bug corrigido:
+    # os handlers liam amount/id de data e sempre viam zero/ausente).
+    event_data = event.get("data", {}).get("object", {})
 
     logger.info(f"Webhook Stripe recebido: {event_type}")
 
@@ -88,17 +90,16 @@ async def _handle_payment_succeeded(data: dict):
     currency = data.get("currency", "usd").upper()
     logger.info(f"Pagamento confirmado: ${amount:.2f} {currency}")
 
-    # Registra transação no Treasury Engine
-    try:
-        from core.treasury_engine import TreasuryEngine, TransactionType
-        treasury = TreasuryEngine()
-        treasury.record_transaction(
-            transaction_type=TransactionType.SALE,
-            amount=amount,
-            description=f"Stripe payment: {data.get('id', 'N/A')}",
-        )
-    except Exception as e:
-        logger.error(f"Erro ao registrar transação: {e}")
+    # Registra receita persistida no Treasury Engine
+    # (bug corrigido: record_transaction/TransactionType.SALE não existiam
+    # e o erro era engolido em silêncio — venda entrava e ninguém sabia).
+    from core.treasury_engine import TreasuryEngine
+    treasury = TreasuryEngine()
+    treasury.record_revenue(
+        amount=amount,
+        product_name=data.get("description") or "Stripe payment",
+        stripe_payment_id=data.get("id", ""),
+    )
 
 
 async def _handle_payment_failed(data: dict):
@@ -111,28 +112,24 @@ async def _handle_charge_refunded(data: dict):
     amount = data.get("amount_refunded", 0) / 100
     logger.warning(f"Reembolso processado: ${amount:.2f}")
 
-    try:
-        from core.treasury_engine import TreasuryEngine, TransactionType
-        treasury = TreasuryEngine()
-        treasury.record_transaction(
-            transaction_type=TransactionType.REFUND,
-            amount=-amount,
-            description=f"Stripe refund: {data.get('id', 'N/A')}",
-        )
-    except Exception as e:
-        logger.error(f"Erro ao registrar reembolso: {e}")
+    from core.treasury_engine import TreasuryEngine
+    treasury = TreasuryEngine()
+    treasury.record_refund(
+        amount=amount,
+        product_name=data.get("description") or "Stripe refund",
+        stripe_payment_id=data.get("id", ""),
+    )
 
 
 async def _handle_dispute_created(data: dict):
     """Processa abertura de disputa."""
     logger.error(f"DISPUTA ABERTA: {data.get('id', 'N/A')}")
-    # Aciona Black Swan Monitor
-    try:
-        from agents.black_swan_monitor_agent import create_black_swan_monitor_agent
-        # Log para monitoramento
-        logger.critical(f"Black Swan Event: Disputa de pagamento detectada")
-    except Exception as e:
-        logger.error(f"Erro ao acionar monitor: {e}")
+    from core.alerts import notify_alert
+    notify_alert(
+        "payment_dispute",
+        f"Disputa de pagamento aberta: {data.get('id', 'N/A')}",
+        severity="critical",
+    )
 
 
 # ==========================================
@@ -189,22 +186,38 @@ async def shopify_webhook(request: Request):
 
 
 async def _handle_order_created(data: dict):
-    """Processa novo pedido."""
+    """Processa novo pedido e persiste para fulfillment/pós-venda."""
     order_id = data.get("id")
     total = data.get("total_price", "0")
     logger.info(f"Novo pedido: #{order_id} | Total: ${total}")
+    from core.persistence import Persistence
+    Persistence().upsert_order(
+        order_id,
+        total_price=float(total or 0),
+        currency=data.get("currency", "USD"),
+        status="created",
+        topic="orders/create",
+    )
 
 
 async def _handle_order_fulfilled(data: dict):
     """Processa pedido fulfillado."""
     order_id = data.get("id")
     logger.info(f"Pedido fulfillado: #{order_id}")
+    from core.persistence import Persistence
+    Persistence().upsert_order(
+        order_id, status="fulfilled", topic="orders/fulfilled"
+    )
 
 
 async def _handle_order_cancelled(data: dict):
     """Processa pedido cancelado."""
     order_id = data.get("id")
     logger.warning(f"Pedido cancelado: #{order_id}")
+    from core.persistence import Persistence
+    Persistence().upsert_order(
+        order_id, status="cancelled", topic="orders/cancelled"
+    )
 
 
 async def _handle_product_updated(data: dict):

@@ -22,6 +22,7 @@ from config.constants import (
     CAPITAL_BUFFER,
 )
 from config.logging_config import get_agent_logger
+from core.persistence import Persistence
 
 logger = get_agent_logger("treasury_engine")
 
@@ -114,7 +115,12 @@ class TreasuryEngine:
     modelo de alocação de capital.
     """
 
-    def __init__(self, initial_balance: float = 0.0):
+    def __init__(
+        self,
+        initial_balance: float = 0.0,
+        persistence: Persistence | None = None,
+        db_path: str | None = None,
+    ):
         self.total_balance = initial_balance
         self.reinvestment_pool = 0.0
         self.expansion_pool = 0.0
@@ -132,10 +138,15 @@ class TreasuryEngine:
         self.reserve_pct = settings.capital.reserve / 100
         self.buffer_pct = settings.capital.buffer / 100
 
-        # Histórico
+        # Histórico persistido (SQLite). Antes era só RAM: reiniciar o
+        # processo zerava tesouraria e P&L.
+        self.persistence = persistence or Persistence(
+            db_path or (settings.system.db_path or None)
+        )
         self._transactions: list[Transaction] = []
         self._allocations: list[CapitalAllocation] = []
         self._transaction_counter = 0
+        self._load_persisted()
 
         logger.info(
             f"Treasury Engine inicializado | Saldo: ${initial_balance:.2f} | "
@@ -428,4 +439,48 @@ class TreasuryEngine:
             stripe_payment_id=stripe_payment_id or None,
         )
         self._transactions.append(tx)
+        try:
+            self.persistence.save_transaction(tx)
+        except Exception as e:  # persistência não pode derrubar a operação
+            logger.error(f"Erro ao persistir transação {tx.transaction_id}: {e}")
         return tx
+
+    def _load_persisted(self):
+        """Recarrega transações do banco e reconstrói os acumuladores."""
+        try:
+            rows = self.persistence.load_transactions()
+        except Exception as e:
+            logger.error(f"Erro ao carregar transações persistidas: {e}")
+            return
+        for row in rows:
+            try:
+                tx_type = TransactionType(row["transaction_type"])
+            except ValueError:
+                continue
+            tx = Transaction(
+                transaction_id=row["transaction_id"],
+                transaction_type=tx_type,
+                amount=row["amount"],
+                currency=row.get("currency") or "USD",
+                description=row.get("description") or "",
+                product_name=row.get("product_name"),
+                store_id=row.get("store_id"),
+                stripe_payment_id=row.get("external_id"),
+                timestamp=datetime.fromisoformat(row["created_at"]),
+            )
+            self._transactions.append(tx)
+            if tx_type == TransactionType.REVENUE:
+                self.total_balance += tx.amount
+                self.total_revenue += tx.amount
+            elif tx_type == TransactionType.REFUND:
+                self.total_balance += tx.amount  # amount já é negativo
+                self.total_refunds += abs(tx.amount)
+            elif tx_type.value.startswith("cost_"):
+                self.total_balance += tx.amount  # amount já é negativo
+                self.total_costs += abs(tx.amount)
+        self._transaction_counter = len(self._transactions)
+        if rows:
+            logger.info(
+                f"Tesouraria recarregada: {len(rows)} transações, "
+                f"saldo ${self.total_balance:.2f}"
+            )

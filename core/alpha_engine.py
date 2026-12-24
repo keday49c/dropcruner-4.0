@@ -77,9 +77,14 @@ class SaturationMetrics:
     @property
     def saturation_score(self) -> float:
         """Score composto de saturação (0-100). Maior = mais saturado."""
+        # Todos os componentes normalizados para somar no máximo 100.
+        # (Bug corrigido: market_saturation_index era multiplicado por 30
+        # sem normalizar, gerando scores de até ~3070 e esmagando o PAS.)
         normalized_competitors = min(self.competitor_count / 100, 1.0) * 40
-        normalized_ad_density = min(self.ad_density / 10, 1.0) * 30
-        saturation_component = self.market_saturation_index * 30
+        normalized_ad_density = min(max(self.ad_density, 0.0), 100.0) / 100 * 30
+        saturation_component = (
+            min(max(self.market_saturation_index, 0.0), 100.0) / 100 * 30
+        )
         return normalized_competitors + normalized_ad_density + saturation_component
 
 
@@ -121,8 +126,8 @@ class AlphaEngine:
     Motor principal de detecção de oportunidades.
     Calcula o Product Alpha Score (PAS) e classifica produtos.
 
-    PAS = (Trend Velocity × Search Volume × Margin Potential) ÷
-          (Saturation Index × Logistics Risk)
+    PAS = 25% Trend Velocity + 20% Search Volume + 25% Margin Potential
+          + 15% (100 - Saturation) + 15% (100 - Logistics Risk)
     """
 
     def __init__(self):
@@ -148,17 +153,23 @@ class AlphaEngine:
         search_volume = self._normalize_search_volume(product.trend_data.search_volume)
         margin = self._normalize_margin(product.margin_potential)
 
-        numerator = trend_velocity * search_volume * margin
 
-        # Componentes de risco (denominador)
-        saturation_score = max(saturation.saturation_score, 1.0)
-        logistics_risk = max(logistics.logistics_risk_score, 1.0)
+        # Componentes de risco (0-100, maior = pior)
+        saturation_score = min(max(saturation.saturation_score, 0.0), 100.0)
+        logistics_risk = min(max(logistics.logistics_risk_score, 0.0), 100.0)
 
-        denominator = saturation_score * logistics_risk
-
-        # PAS bruto — normalizado para escala 0-100
-        raw_pas = (numerator / denominator) if denominator > 0 else 0
-        pas_score = min(self._scale_pas(raw_pas), 100.0)
+        # PAS ponderado e explicável (0-100). A fórmula antiga dividia
+        # produtos de três componentes 0-100 por dois componentes 0-100 e
+        # depois comprimia com sigmoide: produto bom caía em "discard" e
+        # só um produto perfeito irreal chegava a "aggressive".
+        pas_score = (
+            0.25 * trend_velocity
+            + 0.20 * search_volume
+            + 0.25 * margin
+            + 0.15 * (100.0 - saturation_score)
+            + 0.15 * (100.0 - logistics_risk)
+        )
+        pas_score = min(max(pas_score, 0.0), 100.0)
 
         # Classificação em tier
         tier = self._classify_tier(pas_score)

@@ -34,7 +34,8 @@ Sistema autônomo de automação de dropshipping que opera como um hedge fund qu
 ## Modelo PAS (Product Alpha Score)
 
 ```
-PAS = (Trend Velocity × Search Volume × Margin Potential) ÷ (Saturation Index × Logistics Risk)
+PAS = 25% Trend Velocity + 20% Search Volume + 25% Margin Potential
+      + 15% (100 - Saturation) + 15% (100 - Logistics Risk)
 ```
 
 - **PAS > 75**: AGGRESSIVE — Alocação agressiva de capital

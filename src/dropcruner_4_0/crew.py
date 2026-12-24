@@ -8,6 +8,62 @@ from crewai.project import CrewBase, agent, crew, task
 from crewai.agents.agent_builder.base_agent import BaseAgent
 from typing import List
 
+# Ferramentas reais (antes os agentes de deploy não tinham ferramenta
+# nenhuma — só conversavam). Os pacotes agents/core/config/infrastructure
+# vivem na raiz do repositório, fora de src/.
+import sys
+from pathlib import Path
+
+for _candidate in (Path(__file__).resolve().parents[2], Path.cwd()):
+    if (_candidate / "agents").is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+from agents.alpha_hunter_agent import (
+    search_trending_products, analyze_google_shopping,
+    get_search_volume, search_news,
+)
+from agents.risk_quant_agent import (
+    calculate_product_alpha_score, assess_market_saturation,
+    evaluate_logistics_risk,
+)
+from agents.portfolio_manager_agent import allocate_capital, rebalance_portfolio
+from agents.store_deployment_agent import (
+    create_shopify_product, update_shopify_product,
+    list_shopify_products, generate_product_description,
+)
+from agents.pricing_arbitrage_agent import (
+    analyze_competitor_prices, calculate_optimal_price, update_product_price,
+)
+from agents.conversion_optimization_agent import (
+    analyze_conversion_metrics, optimize_product_listing, apply_seo_optimization,
+)
+from agents.finance_controller_agent import (
+    get_stripe_balance, list_recent_transactions,
+    generate_pnl_report, allocate_profits,
+)
+from agents.black_swan_monitor_agent import (
+    check_system_health, detect_anomalies, check_store_status,
+    trigger_contingency,
+)
+
+AGENT_TOOLS = {
+    "alpha_hunter": [search_trending_products, analyze_google_shopping,
+                     get_search_volume, search_news],
+    "risk_quant": [calculate_product_alpha_score, assess_market_saturation,
+                   evaluate_logistics_risk],
+    "portfolio_manager": [allocate_capital, rebalance_portfolio],
+    "store_deployment": [create_shopify_product, update_shopify_product,
+                         list_shopify_products, generate_product_description],
+    "pricing_arbitrage": [analyze_competitor_prices, calculate_optimal_price,
+                          update_product_price],
+    "conversion_optimization": [analyze_conversion_metrics,
+                                optimize_product_listing, apply_seo_optimization],
+    "finance_controller": [get_stripe_balance, list_recent_transactions,
+                           generate_pnl_report, allocate_profits],
+    "black_swan_monitor": [check_system_health, detect_anomalies,
+                           check_store_status, trigger_contingency],
+}
+
 
 @CrewBase
 class DropcrunerCrew:
@@ -27,6 +83,7 @@ class DropcrunerCrew:
     def alpha_hunter(self) -> Agent:
         return Agent(
             config=self.agents_config["alpha_hunter"],  # type: ignore[index]
+            tools=AGENT_TOOLS["alpha_hunter"],
             verbose=True,
         )
 
@@ -34,6 +91,7 @@ class DropcrunerCrew:
     def risk_quant(self) -> Agent:
         return Agent(
             config=self.agents_config["risk_quant"],  # type: ignore[index]
+            tools=AGENT_TOOLS["risk_quant"],
             verbose=True,
         )
 
@@ -41,6 +99,7 @@ class DropcrunerCrew:
     def portfolio_manager(self) -> Agent:
         return Agent(
             config=self.agents_config["portfolio_manager"],  # type: ignore[index]
+            tools=AGENT_TOOLS["portfolio_manager"],
             verbose=True,
         )
 
@@ -48,6 +107,7 @@ class DropcrunerCrew:
     def store_deployment(self) -> Agent:
         return Agent(
             config=self.agents_config["store_deployment"],  # type: ignore[index]
+            tools=AGENT_TOOLS["store_deployment"],
             verbose=True,
         )
 
@@ -55,6 +115,7 @@ class DropcrunerCrew:
     def pricing_arbitrage(self) -> Agent:
         return Agent(
             config=self.agents_config["pricing_arbitrage"],  # type: ignore[index]
+            tools=AGENT_TOOLS["pricing_arbitrage"],
             verbose=True,
         )
 
@@ -62,6 +123,7 @@ class DropcrunerCrew:
     def conversion_optimization(self) -> Agent:
         return Agent(
             config=self.agents_config["conversion_optimization"],  # type: ignore[index]
+            tools=AGENT_TOOLS["conversion_optimization"],
             verbose=True,
         )
 
@@ -69,6 +131,7 @@ class DropcrunerCrew:
     def finance_controller(self) -> Agent:
         return Agent(
             config=self.agents_config["finance_controller"],  # type: ignore[index]
+            tools=AGENT_TOOLS["finance_controller"],
             verbose=True,
         )
 
@@ -76,6 +139,7 @@ class DropcrunerCrew:
     def black_swan_monitor(self) -> Agent:
         return Agent(
             config=self.agents_config["black_swan_monitor"],  # type: ignore[index]
+            tools=AGENT_TOOLS["black_swan_monitor"],
             verbose=True,
         )
 

@@ -196,11 +196,21 @@ def trigger_contingency(contingency_data: str) -> str:
             "auto_recovery": False,
         })
 
+        # Ação real: persiste e notifica (antes só devolvia o texto do plano)
+        from core.alerts import notify_alert
+        alert = notify_alert(
+            event_type,
+            f"Contingência acionada: {plan['action']} | Fallback: {plan['fallback']}",
+            severity="critical" if not plan["auto_recovery"] else "warning",
+        )
+
         return json.dumps({
             "event_type": event_type,
             "contingency_plan": plan,
             "triggered_at": str(__import__("datetime").datetime.utcnow()),
             "status": "activated",
+            "alert_persisted": alert["persisted"],
+            "alert_notified": alert["notified"],
         }, indent=2)
 
     except Exception as e:

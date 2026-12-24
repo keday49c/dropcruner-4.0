@@ -20,6 +20,7 @@ class ShopifyConfig(BaseModel):
     api_secret: str = Field(default_factory=lambda: os.getenv("SHOPIFY_API_SECRET", ""))
     access_token: str = Field(default_factory=lambda: os.getenv("SHOPIFY_ACCESS_TOKEN", ""))
     api_version: str = Field(default_factory=lambda: os.getenv("SHOPIFY_API_VERSION", "2024-01"))
+    webhook_secret: str = Field(default_factory=lambda: os.getenv("SHOPIFY_WEBHOOK_SECRET", ""))
 
 
 class StripeConfig(BaseModel):
@@ -88,6 +89,8 @@ class SystemConfig(BaseModel):
     )
     log_level: str = Field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
     log_format: str = Field(default_factory=lambda: os.getenv("LOG_FORMAT", "structured"))
+    alert_webhook_url: str = Field(default_factory=lambda: os.getenv("ALERT_WEBHOOK_URL", ""))
+    db_path: str = Field(default_factory=lambda: os.getenv("DROPCRUNER_DB_PATH", ""))
 
 
 class Settings(BaseModel):
