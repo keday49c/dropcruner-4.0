@@ -293,3 +293,14 @@ alertas, vários produtos e histórico ficam pra conta. Anti-abuso por
 IP/hora (`DROPCRUNER_SIM_IP_HOURLY_CAP`, padrão 20) + cookie; nenhuma
 simulação pública grava dado pessoal nem pede e-mail. Testes:
 `python tests/test_simulator.py`.
+
+Experiência só-nome (simulador e dashboard): o usuário informa só o
+nome do produto (ou cola o link) e quanto pode investir no máximo
+(sugestões 50/100/300 ou outro valor). O sistema busca/estima o resto:
+com CJ configurada, o custo vem do catálogo do fornecedor
+(`GET /product/listV2`, doc oficial API 2.0) e a tela diz "custo do
+fornecedor CJ + estimativa do resto"; sem fonte real, é "estimativa
+pra você testar" com faixa de custo/preço/entrega, nunca dado real.
+Campos técnicos (buscas, interesse, concorrência, prazo) saíram da
+tela principal e ficam em "Quero ajustar os números", fechado —
+preencher é opcional e marca "números ajustados por você".

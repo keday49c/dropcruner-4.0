@@ -154,3 +154,49 @@ CLIENT_FACTORY = CJClient
 
 def get_client() -> CJClient:
     return CLIENT_FACTORY()
+
+
+def _parse_price(value):
+    """sellPrice da CJ pode vir número ou faixa '1.20-3.40' (US$)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    parts = str(value or "").replace(",", ".").split("-")
+    for part in parts:
+        try:
+            price = float(part.strip())
+        except ValueError:
+            continue
+        if price > 0:
+            return price
+    return None
+
+
+# Busca de produto no catálogo CJ (doc oficial API 2.0, conferida
+# 2026-12-25): GET /product/listV2?keyWord=&page=&size= ->
+# data.content[].productList[] com id/nameEn/sku/sellPrice.
+def _search_products(self, keyword: str, size: int = 5) -> list:
+    q = urllib.parse.urlencode(
+        {"keyWord": str(keyword)[:80], "page": 1, "size": size})
+    data = self._call("GET", f"/product/listV2?{q}")
+    items = []
+    content = data.get("content") if isinstance(data, dict) else None
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict):
+                items.extend(block.get("productList") or [])
+    if not items and isinstance(data, dict):
+        items = data.get("list") or data.get("productList") or []
+    found = []
+    for item in items[:size]:
+        if not isinstance(item, dict):
+            continue
+        found.append({
+            "id": item.get("id") or item.get("pid") or "",
+            "name": item.get("nameEn") or item.get("productNameEn") or "",
+            "sku": item.get("sku") or item.get("productSku") or "",
+            "sell_price": _parse_price(item.get("sellPrice")),
+        })
+    return found
+
+
+CJClient.search_products = _search_products

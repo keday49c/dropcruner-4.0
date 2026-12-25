@@ -131,6 +131,11 @@ table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px
 .sim-verdict{{display:inline-block;font-size:20px;font-weight:800;background:var(--acc);color:#fff;border-radius:999px;padding:8px 18px;margin:10px 0}}
 .sim-verdict.discard{{background:#7a2440}}
 .sim-money{{font-size:clamp(24px,6vw,34px);font-weight:800}}
+.budget-chips{{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0 14px}}
+.budget-chips label{{border:1px solid var(--line);border-radius:999px;padding:10px 18px;cursor:pointer;font-weight:700;min-height:44px;display:inline-flex;align-items:center}}
+.budget-chips input{{width:auto;min-height:auto;margin:0 8px 0 0}}
+details.adjust{{margin:14px 0}}details.adjust summary{{cursor:pointer;color:var(--mut);min-height:44px;display:flex;align-items:center}}
+.est-box{{border:1px dashed var(--line);border-radius:12px;padding:14px 16px;margin:14px 0}}
 .sim-form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 16px}}
 @media (max-width:640px){{.cta-row .btn{{flex:1 1 100%}}.sim-result{{padding:20px 16px}}}}
 .err{{background:#3a1622;border:1px solid #7a2440;padding:12px;border-radius:10px}}
@@ -352,14 +357,32 @@ SIM_STRINGS = {
     "pt": {
         "title": "Simulador grátis",
         "h1": "Descubra se esse produto merece seu dinheiro",
-        "intro": "Sem cadastro e sem cartão. Escolha um exemplo pronto "
-                 "ou preencha os dados do seu produto: em um clique você "
-                 "vê a nota, o que fazer e quanto investir.",
+        "intro": "Sem cadastro e sem cartão. Digite só o nome do "
+                 "produto (ou cole o link) e quanto você pode "
+                 "investir. O resto a gente busca e estima pra você.",
         "remaining": "Você tem {n} de {total} simulações grátis restantes.",
         "examples": "Comece por um exemplo (1 clique)",
         "see": "Ver a nota",
-        "or_yours": "Ou preencha os dados do seu produto",
-        "name": "Nome do produto (opcional)",
+        "or_yours": "Ou digite o seu produto",
+        "name": "Nome do produto ou cole o link",
+        "name_ph": "Ex.: massageador elétrico portátil",
+        "budget_q": "Quanto você pode investir, no máximo?",
+        "budget_other": "Outro valor (opcional)",
+        "adjust": "Quero ajustar os números",
+        "adjust_note": "Só se você já souber. Deixe vazio que a gente "
+                       "estima pra você.",
+        "estimate_label": "estimativa pra você testar",
+        "estimate_title": "O que a gente estimou pra você",
+        "estimate_note": "Isso é uma estimativa pra você testar, não "
+                         "é dado real de mercado. Na conta, o sistema "
+                         "acompanha os números de verdade.",
+        "cj_label": "custo do fornecedor CJ + estimativa do resto",
+        "cj_note": "O custo veio do fornecedor CJ. O resto é "
+                   "estimativa pra você testar.",
+        "adjusted_label": "números ajustados por você",
+        "example_label": "exemplo pronto",
+        "est_cost": "Custo provável", "est_price": "Preço de venda provável",
+        "est_ship": "Entrega provável", "days": "dias",
         "price": "Preço de venda", "cost": "Custo no fornecedor",
         "searches": "Buscas por mês",
         "trend": "Interesse pelo produto (0 a 100)",
@@ -391,14 +414,32 @@ SIM_STRINGS = {
     "en": {
         "title": "Free simulator",
         "h1": "Find out if this product deserves your money",
-        "intro": "No sign-up, no card. Pick a ready example or fill in "
-                 "your product: in one click you see the score, what to "
-                 "do and how much to invest.",
+        "intro": "No sign-up, no card. Type just the product name "
+                 "(or paste the link) and how much you can invest. "
+                 "We look up and estimate the rest for you.",
         "remaining": "You have {n} of {total} free simulations left.",
         "examples": "Start with an example (1 click)",
         "see": "See the score",
-        "or_yours": "Or fill in your own product",
-        "name": "Product name (optional)",
+        "or_yours": "Or type your product",
+        "name": "Product name or paste the link",
+        "name_ph": "E.g. portable electric massager",
+        "budget_q": "How much can you invest at most?",
+        "budget_other": "Another amount (optional)",
+        "adjust": "I want to adjust the numbers",
+        "adjust_note": "Only if you already know them. Leave blank "
+                       "and we estimate for you.",
+        "estimate_label": "estimate for you to test",
+        "estimate_title": "What we estimated for you",
+        "estimate_note": "This is an estimate for you to test, not "
+                         "real market data. In the account, the system "
+                         "tracks the real numbers.",
+        "cj_label": "CJ supplier cost + estimate for the rest",
+        "cj_note": "The cost came from the CJ supplier. The rest is "
+                   "an estimate for you to test.",
+        "adjusted_label": "numbers adjusted by you",
+        "example_label": "ready example",
+        "est_cost": "Likely cost", "est_price": "Likely selling price",
+        "est_ship": "Likely delivery", "days": "days",
         "price": "Selling price", "cost": "Supplier cost",
         "searches": "Searches per month",
         "trend": "Interest in this product (0 to 100)",
@@ -452,12 +493,31 @@ def _sim_page(lang, remaining, result=None, notice=""):
     if result is not None:
         source = t["source_gpt63"] if result["source"] == "gpt63" \
             else t["source_formula"]
+        data_source = result.get("data_source", "estimate")
+        ds_label = {"estimate": t["estimate_label"],
+                    "cj_cost_estimate": t["cj_label"],
+                    "user_adjusted": t["adjusted_label"],
+                    "example": t["example_label"]}.get(
+                        data_source, t["estimate_label"])
         name = result["data"].get("name") or ""
         risks = "".join(f"<li>{html.escape(r)}</li>"
                         for r in result["risks"])
+        est_box = ""
+        est = result.get("estimate") or {}
+        if est.get("ranges") and data_source != "example":
+            r = est["ranges"]
+            note = t["cj_note"] if data_source == "cj_cost_estimate" \
+                else t["estimate_note"]
+            est_box = f"""
+          <div class="est-box"><b>{t['estimate_title']}</b>
+          <p class="mut" style="margin:8px 0">
+          {t['est_cost']}: {_sim_money(t, r['cost'][0])} – {_sim_money(t, r['cost'][1])}<br>
+          {t['est_price']}: {_sim_money(t, r['price'][0])} – {_sim_money(t, r['price'][1])}<br>
+          {t['est_ship']}: {r['shipping_days'][0]} – {r['shipping_days'][1]} {t['days']}</p>
+          <p class="mut" style="margin:0">{note}</p></div>"""
         parts.append(f"""
         <section class="sim-result">
-          <p class="mut" style="margin:0">{t['score_label']} · {source}
+          <p class="mut" style="margin:0">{t['score_label']} · {source} · {ds_label}
           {('· ' + html.escape(name)) if name else ''}</p>
           <div class="sim-score">{result['score']:.0f}<small> / 100</small></div>
           <div><span class="sim-verdict {result['tier']}">{html.escape(result['verdict'])}</span></div>
@@ -466,6 +526,7 @@ def _sim_page(lang, remaining, result=None, notice=""):
           <p class="mut">{t['invest_note']}</p>
           <h3>{t['why']}</h3><p>{html.escape(result['reason'])}</p>
           <h3>{t['risks']}</h3><ul>{risks}</ul>
+          {est_box}
           <p class="cta-row"><a class="btn" href="{signup}">{t['cta_account']}</a>
           <a class="btn btn2" href="{path}">{t['again']}</a></p>
         </section>""")
@@ -488,19 +549,30 @@ def _sim_page(lang, remaining, result=None, notice=""):
         </form>"""
     parts.append(f"<h2>{t['examples']}</h2>"
                  f"<div class='sim-examples'>{examples}</div>")
+    chips = "".join(
+        f"<label><input type='radio' name='budget_chip' value='{v}'"
+        f"{' checked' if v == 100 else ''}>"
+        f"{_sim_money(t, v)}</label>" for v in (50, 100, 300))
     parts.append(f"""
     <h2>{t['or_yours']}</h2>
     <form method="post" action="{path}" class="card">
-      <div class="sim-form">
-      <label>{t['name']}<input name="name" maxlength="80"></label>
-      <label>{t['price']}<input name="price" type="number" step="0.01" min="0" value="89.90" required></label>
-      <label>{t['cost']}<input name="cost" type="number" step="0.01" min="0" value="30" required></label>
-      <label>{t['searches']}<input name="search_volume" type="number" min="0" value="50000"></label>
-      <label>{t['trend']}<input name="trend_velocity" type="number" min="0" max="100" value="70"></label>
-      <label>{t['crowded']}<input name="saturation" type="number" min="0" max="100" value="40"></label>
-      <label>{t['shipping']}<input name="shipping_days" type="number" min="1" max="120" value="10"></label>
-      <label>{t['budget']}<input name="budget" type="number" step="0.01" min="0" value="100"></label>
-      </div>
+      <label>{t['name']}<input name="name" maxlength="300" required
+        placeholder="{t['name_ph']}"></label>
+      <p style="margin:6px 0 0"><b>{t['budget_q']}</b></p>
+      <div class="budget-chips">{chips}</div>
+      <label>{t['budget_other']}<input name="budget" type="number"
+        step="0.01" min="0" placeholder="100"></label>
+      <details class="adjust"><summary>{t['adjust']}</summary>
+        <p class="mut">{t['adjust_note']}</p>
+        <div class="sim-form">
+        <label>{t['price']}<input name="price" type="number" step="0.01" min="0"></label>
+        <label>{t['cost']}<input name="cost" type="number" step="0.01" min="0"></label>
+        <label>{t['searches']}<input name="search_volume" type="number" min="0"></label>
+        <label>{t['trend']}<input name="trend_velocity" type="number" min="0" max="100"></label>
+        <label>{t['crowded']}<input name="saturation" type="number" min="0" max="100"></label>
+        <label>{t['shipping']}<input name="shipping_days" type="number" min="1" max="120"></label>
+        </div>
+      </details>
       <button class="btn" type="submit">{t['run']}</button>
     </form>""")
     return page(t["title"], "".join(parts), lang)
@@ -523,13 +595,13 @@ def simulator_en(request: Request, lang: str = "en"):
 @app.post("/simulador", response_class=HTMLResponse)
 @app.post("/simulator", response_class=HTMLResponse)
 def simulator_run(request: Request, example: str = Form(""),
-                  name: str = Form(""), price: float = Form(0),
-                  cost: float = Form(0),
-                  search_volume: float = Form(0),
-                  trend_velocity: float = Form(50),
-                  saturation: float = Form(50),
-                  shipping_days: int = Form(10),
-                  budget: float = Form(0)):
+                  name: str = Form(""), budget: str = Form(""),
+                  budget_chip: str = Form("100"),
+                  price: str = Form(""), cost: str = Form(""),
+                  search_volume: str = Form(""),
+                  trend_velocity: str = Form(""),
+                  saturation: str = Form(""),
+                  shipping_days: str = Form("")):
     lang = "en" if request.url.path.startswith("/simulator") else "pt"
     t = SIM_STRINGS[lang]
     logged = current_user(request) is not None
@@ -539,18 +611,27 @@ def simulator_run(request: Request, example: str = Form(""),
     if _sim_ip_hourly(request) >= SIM_IP_HOURLY_CAP:
         return _sim_page(lang, max(SIM_FREE_LIMIT - used, 0),
                          notice=t["busy"])
-    from app.simulator import EXAMPLES, run_simulation
+    from app.simulator import EXAMPLES, estimate_and_run, run_simulation
     if example in EXAMPLES:
         ex = dict(EXAMPLES[example])
         ex["name"] = ex["name_en"] if lang == "en" else ex["name_pt"]
-        raw = ex
+        result = run_simulation(ex, lang=lang)
+        result["data_source"] = "example"
     else:
-        raw = {"name": name, "price": price, "cost": cost,
-               "search_volume": search_volume,
-               "trend_velocity": trend_velocity,
-               "saturation": saturation,
-               "shipping_days": shipping_days, "budget": budget}
-    result = run_simulation(raw, lang=lang)
+        # Só nome/link + quanto pode investir. O resto o sistema
+        # busca/estima; ajuste manual só se o visitante preencher.
+        try:
+            budget_value = float(budget) if str(budget).strip() \
+                else float(budget_chip or 100)
+        except ValueError:
+            budget_value = 100.0
+        overrides = {"price": price, "cost": cost,
+                     "search_volume": search_volume,
+                     "trend_velocity": trend_velocity,
+                     "saturation": saturation,
+                     "shipping_days": shipping_days}
+        result = estimate_and_run(name, budget=budget_value, lang=lang,
+                                  overrides=overrides)
     if logged:
         return _sim_page(lang, SIM_FREE_LIMIT, result=result)
     used_after = _sim_record(request)
@@ -843,7 +924,19 @@ DASH_STRINGS = {
         "checks_month": "Análises de produto no mês",
         "change_plan": "Mudar de plano", "logout": "Sair",
         "analyze_title": "Analisar produto",
-        "product": "Produto", "product_ph": "Nome do produto",
+        "analyze_note": "Digite só o nome do produto (ou cole o link) "
+                        "e quanto pode investir. O resto a gente "
+                        "busca e estima pra você.",
+        "product": "Nome do produto ou cole o link",
+        "product_ph": "Ex.: massageador elétrico portátil",
+        "budget_q": "Quanto você pode investir, no máximo?",
+        "budget_other": "Outro valor (opcional)",
+        "adjust": "Quero ajustar os números",
+        "adjust_note": "Só se você já souber. Deixe vazio que a "
+                       "gente estima pra você.",
+        "estimate_label": "estimativa pra você testar",
+        "cj_label": "custo do fornecedor CJ + estimativa do resto",
+        "adjusted_label": "números ajustados por você",
         "searches": "Buscas por mês",
         "trend": "Interesse pelo produto (0 a 100)",
         "cost": "Custo no fornecedor", "price": "Preço de venda",
@@ -901,7 +994,19 @@ DASH_STRINGS = {
         "checks_month": "Product checks this month",
         "change_plan": "Change plan", "logout": "Log out",
         "analyze_title": "Check a product",
-        "product": "Product", "product_ph": "Product name",
+        "analyze_note": "Type just the product name (or paste the "
+                        "link) and how much you can invest. We look "
+                        "up and estimate the rest for you.",
+        "product": "Product name or paste the link",
+        "product_ph": "E.g. portable electric massager",
+        "budget_q": "How much can you invest at most?",
+        "budget_other": "Another amount (optional)",
+        "adjust": "I want to adjust the numbers",
+        "adjust_note": "Only if you already know them. Leave blank "
+                       "and we estimate for you.",
+        "estimate_label": "estimate for you to test",
+        "cj_label": "CJ supplier cost + estimate for the rest",
+        "adjusted_label": "numbers adjusted by you",
         "searches": "Searches per month",
         "trend": "Interest in this product (0 to 100)",
         "cost": "Supplier cost", "price": "Selling price",
@@ -1087,15 +1192,25 @@ def dashboard(request: Request, msg: str = ""):
 
     <div class="grid" style="margin-top:20px">
       <div class="card"><h3>{t['analyze_title']}</h3>
+      <p class="mut">{t['analyze_note']}</p>
       <form method="post" action="/analyze">
-        <label>{t['product']}<input name="name" required placeholder="{t['product_ph']}"></label>
-        <label>{t['searches']}<input name="search_volume" type="number" value="50000"></label>
-        <label>{t['trend']}<input name="trend_velocity" type="number" value="70"></label>
-        <label>{t['cost']}<input name="cost" type="number" step="0.01" value="30"></label>
-        <label>{t['price']}<input name="price" type="number" step="0.01" value="89.90"></label>
-        <label>{t['crowded']}<input name="saturation" type="number" value="40"></label>
-        <label>{t['shipping']}<input name="shipping_days" type="number" value="10"></label>
-        <label>{t['budget']}<input name="budget" type="number" step="0.01" min="0" value="100"></label>
+        <label>{t['product']}<input name="name" required maxlength="300" placeholder="{t['product_ph']}"></label>
+        <p style="margin:6px 0 0"><b>{t['budget_q']}</b></p>
+        <div class="budget-chips">
+          <label><input type="radio" name="budget_chip" value="50">50</label>
+          <label><input type="radio" name="budget_chip" value="100" checked>100</label>
+          <label><input type="radio" name="budget_chip" value="300">300</label>
+        </div>
+        <label>{t['budget_other']}<input name="budget" type="number" step="0.01" min="0" placeholder="100"></label>
+        <details class="adjust"><summary>{t['adjust']}</summary>
+          <p class="mut">{t['adjust_note']}</p>
+          <label>{t['price']}<input name="price" type="number" step="0.01" min="0"></label>
+          <label>{t['cost']}<input name="cost" type="number" step="0.01" min="0"></label>
+          <label>{t['searches']}<input name="search_volume" type="number" min="0"></label>
+          <label>{t['trend']}<input name="trend_velocity" type="number" min="0" max="100"></label>
+          <label>{t['crowded']}<input name="saturation" type="number" min="0" max="100"></label>
+          <label>{t['shipping']}<input name="shipping_days" type="number" min="1" max="120"></label>
+        </details>
         <button class="btn" type="submit">{t['analyze_btn']}</button>
       </form></div>
 
@@ -1125,10 +1240,10 @@ def dashboard(request: Request, msg: str = ""):
 
 @app.post("/analyze")
 def analyze(request: Request, name: str = Form(...),
-            search_volume: float = Form(0), trend_velocity: float = Form(0),
-            cost: float = Form(0), price: float = Form(0),
-            saturation: float = Form(50), shipping_days: int = Form(10),
-            budget: float = Form(0)):
+            budget: str = Form(""), budget_chip: str = Form("100"),
+            search_volume: str = Form(""), trend_velocity: str = Form(""),
+            cost: str = Form(""), price: str = Form(""),
+            saturation: str = Form(""), shipping_days: str = Form("")):
     user, redirect = require_user(request)
     if redirect:
         return redirect
@@ -1148,6 +1263,48 @@ def analyze(request: Request, name: str = Form(...),
         return RedirectResponse(
             "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
             status_code=303)
+
+    # O usuário só informa nome/link + quanto pode investir. O resto
+    # o sistema busca (custo CJ, se configurado) ou estima com
+    # honestidade; ajuste manual só entra se ele preencher.
+    from app.simulator import (
+        _cj_cost, estimate_product, name_from_link, simple_reason,
+        suggested_investment,
+    )
+    try:
+        budget = float(budget) if str(budget).strip() \
+            else float(budget_chip or 100)
+    except ValueError:
+        budget = 100.0
+    name, _from_link = name_from_link(name)
+    _est = estimate_product(name)
+    _data = dict(_est["data"])
+    data_source = "estimate"
+    _cj = _cj_cost(name)
+    if _cj:
+        _data["cost"] = round(_cj[0], 2)
+        if _data["price"] < _data["cost"] * 1.8:
+            _data["price"] = round(_data["cost"] * 2.6, 2)
+        data_source = "cj_cost_estimate"
+    _adjusted = False
+    for _key, _value in (("price", price), ("cost", cost),
+                         ("search_volume", search_volume),
+                         ("trend_velocity", trend_velocity),
+                         ("saturation", saturation),
+                         ("shipping_days", shipping_days)):
+        if str(_value).strip():
+            try:
+                _data[_key] = float(_value)
+                _adjusted = True
+            except ValueError:
+                pass
+    if _adjusted:
+        data_source = "user_adjusted"
+    search_volume = _data["search_volume"]
+    trend_velocity = _data["trend_velocity"]
+    cost, price = _data["cost"], _data["price"]
+    saturation = _data["saturation"]
+    shipping_days = int(_data["shipping_days"])
 
     # Base determinística: a fórmula sempre calcula primeiro.
     from core.alpha_engine import (
@@ -1174,7 +1331,9 @@ def analyze(request: Request, name: str = Form(...),
         ),
     )
     score, tier = result.pas_score, result.tier.value
-    source, suggested, reason, risks = "formula", None, "", []
+    source = "formula"
+    suggested = suggested_investment(tier, score, budget)
+    reason, risks = simple_reason(_data, tier, lang)
     note = ""
 
     # Cérebro GPT-6.3 recomenda por cima da fórmula. Sem credencial,
@@ -1249,7 +1408,12 @@ def analyze(request: Request, name: str = Form(...),
     label = "Product score" if lang == "en" else "Nota do produto"
     source_label = t["source_gpt63"] if source == "gpt63" \
         else t["source_formula"]
-    msg = f"{label} ({source_label}): {name} tirou {score:.1f} — {verdict}."
+    ds_label = {"estimate": t["estimate_label"],
+                "cj_cost_estimate": t["cj_label"],
+                "user_adjusted": t["adjusted_label"]}.get(
+                    data_source, t["estimate_label"])
+    msg = (f"{label} ({source_label} · {ds_label}): "
+           f"{name} tirou {score:.1f} — {verdict}.")
     if suggested is not None:
         msg += f" {t['suggested']}: ${suggested:.2f}."
     if reason:

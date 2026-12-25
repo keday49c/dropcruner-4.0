@@ -232,3 +232,170 @@ def run_simulation(raw: dict, lang: str = "pt") -> dict:
             if result["tier"] == "discard":
                 result["suggested"] = 0.0
     return result
+
+
+# ------------------------------------------------- estimativa pelo nome
+# O usuário NÃO sabe buscas/interesse/concorrência — quem estima é o
+# sistema. Sem fonte real configurada, tudo aqui é estimativa marcada
+# com honestidade ("estimativa pra você testar", com faixa), nunca
+# dado real. Com CJ configurada, o custo vem do fornecedor de verdade
+# e a tela diz a fonte; o resto continua estimativa.
+import hashlib
+import re
+import unicodedata
+from urllib.parse import unquote, urlparse
+
+# categoria -> (palavras, custo faixa, preço faixa, interesse,
+#               concorrência, prazo dias, buscas/mês)
+_CATEGORIES = [
+    ("pet", ("pet", "cachorro", "gato", "dog", "cat", "coleira",
+             "comedouro", "areia"),
+     (15, 45), (49.9, 119.9), (55, 85), (35, 65), (8, 16), (20000, 90000)),
+    ("beleza", ("beleza", "skincare", "pele", "cabelo", "maquiagem",
+                "massageador", "facial", "unha", "beauty", "hair",
+                "massager"),
+     (12, 40), (49.9, 129.9), (60, 90), (45, 75), (8, 15), (30000, 120000)),
+    ("cozinha", ("cozinha", "kitchen", "panela", "faca", "copo",
+                 "garrafa", "air fryer", "organizador"),
+     (18, 55), (59.9, 149.9), (50, 80), (40, 70), (9, 17), (25000, 100000)),
+    ("fitness", ("fitness", "treino", "academia", "yoga", "halter",
+                 "faixa elastica", "workout", "gym"),
+     (15, 50), (49.9, 139.9), (55, 85), (40, 70), (9, 16), (20000, 90000)),
+    ("casa", ("casa", "home", "luminaria", "led", "decoracao",
+              "almofada", "cortina", "limpeza", "aspirador"),
+     (20, 60), (59.9, 159.9), (45, 75), (40, 65), (10, 18), (20000, 80000)),
+    ("eletronico", ("eletronico", "gadget", "fone", "carregador",
+                    "usb", "bluetooth", "smart", "relogio", "camera",
+                    "phone", "celular"),
+     (25, 80), (79.9, 199.9), (60, 92), (55, 85), (10, 20), (40000, 150000)),
+    ("moda", ("moda", "roupa", "camiseta", "vestido", "tenis",
+              "bolsa", "oculos", "fashion", "shoes", "bag"),
+     (20, 60), (59.9, 159.9), (50, 85), (55, 85), (10, 20), (30000, 120000)),
+    ("bebe", ("bebe", "baby", "fralda", "mamadeira", "crianca"),
+     (15, 45), (49.9, 119.9), (45, 75), (35, 60), (9, 16), (15000, 60000)),
+    ("carro", ("carro", "car", "automotivo", "veiculo"),
+     (20, 65), (59.9, 169.9), (45, 75), (40, 65), (10, 18), (15000, 70000)),
+]
+_DEFAULT_CATEGORY = ("geral", (), (18, 50), (59.9, 139.9), (45, 80),
+                     (40, 70), (9, 18), (15000, 80000))
+
+
+def _normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKD", str(text or "").lower())
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def name_from_link(text: str) -> tuple:
+    """Aceita nome ou link colado. Devolve (nome, veio_de_link)."""
+    raw = str(text or "").strip()
+    if re.match(r"https?://", raw, re.I) or re.match(
+            r"^(www\.)?[\w-]+\.(com|com\.br|net|shop|store)(/|$)",
+            raw, re.I):
+        parsed = urlparse(raw if "://" in raw else "https://" + raw)
+        slug = unquote(parsed.path or "").strip("/")
+        slug = re.sub(r"\.(html?|php)$", "", slug, flags=re.I)
+        words = [w for w in re.split(r"[-_/]+", slug)
+                 if w and not w.isdigit() and len(w) > 2
+                 and not re.search(r"\d", w)]
+        name = " ".join(words[:8]).strip()
+        return (name or parsed.netloc, True)
+    return raw[:120], False
+
+
+def _pick(seed: str, key: str, low: float, high: float) -> float:
+    digest = hashlib.sha256(f"{seed}:{key}".encode()).hexdigest()
+    frac = int(digest[:8], 16) / 0xFFFFFFFF
+    return low + frac * (high - low)
+
+
+def estimate_product(name: str) -> dict:
+    """Estimativa determinística pelo nome, com faixas honestas."""
+    norm = _normalize(name)
+    cat = _DEFAULT_CATEGORY
+    for candidate in _CATEGORIES:
+        if any(word in norm for word in candidate[1]):
+            cat = candidate
+            break
+    _, _, cost_r, price_r, trend_r, sat_r, ship_r, search_r = cat
+    seed = norm or "produto"
+    cost = round(_pick(seed, "cost", *cost_r), 2)
+    price = round(_pick(seed, "price", *price_r), 2)
+    if price < cost * 1.8:  # margem mínima plausível pra testar
+        price = round(cost * 2.4, 2)
+    return {
+        "category": cat[0],
+        "data": {
+            "name": name,
+            "search_volume": int(_pick(seed, "search", *search_r)),
+            "trend_velocity": round(_pick(seed, "trend", *trend_r)),
+            "cost": cost, "price": price,
+            "saturation": round(_pick(seed, "sat", *sat_r)),
+            "shipping_days": int(round(_pick(seed, "ship", *ship_r))),
+        },
+        "ranges": {
+            "cost": cost_r, "price": price_r, "trend": trend_r,
+            "saturation": sat_r, "shipping_days": ship_r,
+            "search_volume": search_r,
+        },
+        "data_source": "estimate",
+    }
+
+
+def _cj_cost(name: str):
+    """Custo real do fornecedor CJ, se configurado e achar produto.
+    Devolve (custo, nome_cj) ou None. Nunca inventa."""
+    try:
+        from app import cj as cj_mod
+        if not cj_mod.configured():
+            return None
+        found = cj_mod.get_client().search_products(name)
+    except Exception:
+        log.info("simulador: CJ indisponível, usando estimativa")
+        return None
+    if not found:
+        return None
+    first = found[0]
+    cost = first.get("sell_price")
+    if not cost or float(cost) <= 0:
+        return None
+    return float(cost), str(first.get("name") or name)
+
+
+def estimate_and_run(name_or_link: str, budget: float = 100,
+                     lang: str = "pt", overrides: dict | None = None) -> dict:
+    """Nome (ou link) + quanto pode investir -> resultado completo.
+
+    O sistema busca/estima o resto. Ajustes manuais opcionais
+    (overrides) só entram se o usuário abrir "Quero ajustar os
+    números" e preencher — campo vazio não sobrescreve a estimativa.
+    """
+    name, from_link = name_from_link(name_or_link)
+    est = estimate_product(name)
+    data = dict(est["data"])
+    data_source = "estimate"
+    cj_name = ""
+    cj = _cj_cost(name)
+    if cj:
+        data["cost"] = round(cj[0], 2)
+        cj_name = cj[1]
+        if data["price"] < data["cost"] * 1.8:
+            data["price"] = round(data["cost"] * 2.6, 2)
+        data_source = "cj_cost_estimate"
+    adjusted = False
+    for key, value in (overrides or {}).items():
+        if value is None or value == "" or key not in data:
+            continue
+        try:
+            data[key] = float(value)
+            adjusted = True
+        except (TypeError, ValueError):
+            continue
+    if adjusted:
+        data_source = "user_adjusted"
+    data["budget"] = max(float(budget or 0), 0.0)
+    result = run_simulation(data, lang=lang)
+    result["estimate"] = est
+    result["data_source"] = data_source
+    result["from_link"] = from_link
+    result["cj_name"] = cj_name
+    return result

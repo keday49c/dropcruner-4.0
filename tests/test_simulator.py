@@ -111,8 +111,70 @@ def test_anti_abuso_ip():
     print("PASS anti-abuso por IP/hora")
 
 
+
+
+def test_so_nome_e_orcamento():
+    from app.simulator import estimate_and_run, name_from_link
+    # estimativa honesta pelo nome, com faixa, nunca dado real
+    r = estimate_and_run("Massageador elétrico portátil", budget=100)
+    assert r["data_source"] == "estimate", r
+    assert r["estimate"]["ranges"]["cost"][0] < \
+        r["estimate"]["ranges"]["cost"][1]
+    assert r["suggested"] <= 100
+    # link colado vira nome do produto
+    name, from_link = name_from_link(
+        "https://shopee.com.br/massageador-eletrico-portatil-i.123.456")
+    assert from_link and name == "massageador eletrico portatil", name
+    # ajuste manual só entra se preencher
+    r2 = estimate_and_run("fone bluetooth", budget=300,
+                          overrides={"price": "199.90", "cost": ""})
+    assert r2["data_source"] == "user_adjusted"
+    assert r2["data"]["price"] == 199.90
+
+    client = fresh_client()
+    page = client.get("/simulador")
+    # tela principal: só nome/link + quanto investir; técnico fechado
+    assert "Nome do produto ou cole o link" in page.text
+    assert "Quanto você pode investir, no máximo?" in page.text
+    assert "Quero ajustar os números" in page.text
+    assert "<details" in page.text
+    # campos técnicos só dentro do details (depois dele no HTML)
+    assert page.text.index("Buscas por mês") > \
+        page.text.index("Quero ajustar os números")
+    # simular só com nome + chip de orçamento
+    r3 = client.post("/simulador", data={
+        "name": "Massageador elétrico portátil", "budget_chip": "100"})
+    assert '<div class="sim-score">' in r3.text
+    assert "estimativa pra você testar" in r3.text
+    assert "O que a gente estimou pra você" in r3.text
+    assert "não é dado real de mercado" in r3.text
+    print("PASS só nome/link + orçamento, estimativa honesta com faixa")
+
+
+def test_dashboard_so_nome():
+    client = fresh_client()
+    client.post("/signup", data={
+        "name": "Lojista", "email": "lojista-sim@teste.com",
+        "password": "senha-teste-123", "plan": "free", "lang": "pt"})
+    dash = client.get("/dashboard")
+    assert dash.status_code == 200
+    assert "Nome do produto ou cole o link" in dash.text
+    assert "Quero ajustar os números" in dash.text
+    assert dash.text.index("Buscas por mês") > \
+        dash.text.index("Quero ajustar os números")
+    r = client.post("/analyze", data={
+        "name": "coleira para cachorro", "budget_chip": "50"},
+        follow_redirects=True)
+    assert "Nota do produto" in r.text
+    assert "estimativa pra você testar" in r.text
+    assert "coleira para cachorro" in r.text
+    print("PASS dashboard só nome + orçamento, estimativa marcada")
+
+
 if __name__ == "__main__":
     test_exemplos_e_teto()
     test_pagina_aberta_limite_e_contador()
     test_anti_abuso_ip()
-    print("test_simulator: 3/3 PASS")
+    test_so_nome_e_orcamento()
+    test_dashboard_so_nome()
+    print("test_simulator: 5/5 PASS")
