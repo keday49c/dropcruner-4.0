@@ -133,9 +133,9 @@ document.querySelectorAll('.pw-toggle').forEach(function(b){{
   }});
 }});
 </script>
-<footer>DropCruner — automação, análise quantitativa e gestão de risco para
-dropshipping. Sem promessa de lucro: resultado depende de produto, tráfego e
-operação. Suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> ·
+<footer>DropCruner — ajuda você a escolher o produto certo, investir o valor
+certo e parar de gastar no que não vende. Sem promessa de lucro: resultado
+depende de produto, tráfego e operação. Suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> ·
 <a href="/terms">Termos</a> · <a href="/privacy">Privacidade</a></footer>
 </div></body></html>""")
 
@@ -146,17 +146,23 @@ def plan_cards(lang: str) -> str:
         if lang == "en":
             price = f"US$ {p['price_usd']:.2f}"
             per = "/month" if p["price_usd"] else ""
+            cycles = {"manual": "when you ask", "daily": "every day",
+                      "6h": "every 6 hours", "continuous": "all the time"}
             feats = (
                 f"{p['stores']} store(s) · {p['active_products']} active products<br>"
-                f"{p['pas_analyses_month']} PAS analyses/month<br>Agent cycles: {p['agent_cycles']}"
+                f"{p['pas_analyses_month']} product checks/month<br>"
+                f"Automatic checks: {cycles.get(p['agent_cycles'], p['agent_cycles'])}"
             )
             cta = "Start free" if key == "free" else "Subscribe"
         else:
             price = f"R$ {p['price_brl']:.2f}".replace(".", ",")
             per = "/mês" if p["price_brl"] else ""
+            cycles = {"manual": "quando você pedir", "daily": "todo dia",
+                      "6h": "a cada 6 horas", "continuous": "o tempo todo"}
             feats = (
                 f"{p['stores']} loja(s) · {p['active_products']} produtos ativos<br>"
-                f"{p['pas_analyses_month']} análises PAS/mês<br>Ciclos de agente: {p['agent_cycles']}"
+                f"{p['pas_analyses_month']} análises de produto/mês<br>"
+                f"Verificações automáticas: {cycles.get(p['agent_cycles'], p['agent_cycles'])}"
             )
             cta = "Começar grátis" if key == "free" else "Assinar"
         cards.append(
@@ -178,19 +184,70 @@ def health():
 def home(lang: str = "pt"):
     if lang == "en":
         body = f"""
-        <section class="hero"><h1>The quant layer for your dropshipping store.</h1>
-        <p class="mut" style="font-size:19px">Eight AI agents find products, score risk with PAS,
-        decide how much capital each product deserves, publish to Shopify, tune price and
-        conversion, watch the money and flag crises. You approve; the system operates.</p>
-        <p><a class="btn" href="/signup?lang=en">Start free — no card</a></p></section>
+        <section class="hero"><h1>Stop guessing which product to sell.</h1>
+        <p class="mut" style="font-size:19px">Most store owners lose money the same way:
+        they bet on the wrong product, spend too much on it, and take too long to quit.
+        DropCruner helps you choose better, spend the right amount on each product, and
+        stop wasting money on what doesn't sell. You approve every step.</p>
+        <p><a class="btn" href="/signup?lang=en">Start free — no card needed</a></p></section>
+        <h2>How DropCruner helps you</h2>
+        <div class="grid">
+        <div class="card"><h3>1. Finds products for you</h3>
+        <p class="mut">No more spending hours hunting for product ideas. DropCruner
+        watches what's trending and brings you candidates worth a look.</p></div>
+        <div class="card"><h3>2. Tells you where to bet</h3>
+        <p class="mut">Every product gets a simple score based on demand, profit margin,
+        how crowded the market already is, and delivery risk. The answer is plain:
+        test it, go stronger, or skip it.</p></div>
+        <div class="card"><h3>3. Says how much to invest in each one</h3>
+        <p class="mut">Better products deserve more of your budget; weaker ones get
+        little or nothing. DropCruner splits your money with that logic, so you don't
+        throw the same amount at everything.</p></div>
+        <div class="card"><h3>4. Watches and warns you to stop</h3>
+        <p class="mut">Profit and loss on one screen, with alerts when a product stops
+        selling or starts losing money — so you cut it early instead of bleeding budget.</p></div>
+        </div>
+        <h2>Why not just use an import tool?</h2>
+        <div class="card"><p class="mut" style="font-size:17px">Tools like DSers, AutoDS,
+        Zendrop and Spocket help you <b>execute</b>: import products, process orders, browse
+        catalogs. They don't tell you <b>which</b> product deserves your money, <b>how much</b>
+        to put in, or <b>when to quit</b>. That decision is exactly what DropCruner does —
+        think of it as the brain that picks your bets while your other tools do the heavy lifting.</p>
+        <p><a class="btn" href="/signup?lang=en">Start free — no card needed</a></p></div>
         <h2>Plans</h2>{plan_cards('en')}"""
     else:
         body = f"""
-        <section class="hero"><h1>A camada quantitativa da sua loja de dropshipping.</h1>
-        <p class="mut" style="font-size:19px">Oito agentes de IA encontram produtos, pontuam o
-        risco com o PAS, decidem quanto capital cada produto merece, publicam na Shopify,
-        ajustam preço e conversão, vigiam o dinheiro e alertam crises. Você aprova; o sistema opera.</p>
+        <section class="hero"><h1>Pare de adivinhar qual produto vender.</h1>
+        <p class="mut" style="font-size:19px">A maioria dos lojistas perde dinheiro do
+        mesmo jeito: aposta no produto errado, gasta demais nele e demora pra desistir.
+        O DropCruner ajuda você a escolher melhor, investir o valor certo em cada produto
+        e parar de gastar no que não vende. Você aprova cada passo.</p>
         <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></section>
+        <h2>Como o DropCruner ajuda você</h2>
+        <div class="grid">
+        <div class="card"><h3>1. Acha produto pra você</h3>
+        <p class="mut">Chega de passar horas garimpando ideia de produto. O DropCruner
+        fica de olho no que está em alta e traz candidatos que valem a pena olhar.</p></div>
+        <div class="card"><h3>2. Diz onde apostar</h3>
+        <p class="mut">Cada produto recebe uma nota simples, olhando a procura, a margem
+        de lucro, quanta gente já vende a mesma coisa e o risco de entrega. A resposta é
+        direta: testa, aposta mais forte ou descarta.</p></div>
+        <div class="card"><h3>3. Diz quanto investir em cada produto</h3>
+        <p class="mut">Produto melhor merece mais do seu orçamento; produto fraco recebe
+        pouco ou nada. O DropCruner divide seu dinheiro com essa lógica, pra você não
+        gastar o mesmo valor em tudo.</p></div>
+        <div class="card"><h3>4. Vigia e avisa pra parar</h3>
+        <p class="mut">Lucro e prejuízo numa tela só, com aviso quando um produto para de
+        vender ou começa a dar prejuízo — pra você cortar cedo, antes de sangrar o orçamento.</p></div>
+        </div>
+        <h2>Por que não usar só uma ferramenta de importação?</h2>
+        <div class="card"><p class="mut" style="font-size:17px">Ferramentas como DSers,
+        AutoDS, Zendrop e Spocket ajudam você a <b>executar</b>: importar produto, processar
+        pedido, ver catálogo. Elas não dizem <b>qual</b> produto merece seu dinheiro,
+        <b>quanto</b> colocar nele nem <b>quando desistir</b>. É exatamente essa decisão que
+        o DropCruner faz — pense nele como o cérebro que escolhe suas apostas enquanto as
+        outras ferramentas fazem o trabalho pesado.</p>
+        <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></div>
         <h2>Planos</h2>{plan_cards('pt')}"""
     return page("DropCruner", body, lang)
 
