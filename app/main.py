@@ -1,7 +1,8 @@
 """
 DropCruner Comercial — Fase 1 (beta fechado)
 
-Conta/login, planos com quota backend + ledger, dashboard com PAS e P&L,
+Conta/login, planos com quota backend + ledger, dashboard em linguagem
+simples (nota do produto, lucro e prejuízo, verificações automáticas),
 conexão de loja Shopify, checkout Mercado Pago (PT) / Stripe (EN) com
 ativação só após confirmação, e pedido de compra CJ semiautomático
 (rascunho -> confirmação de 1 clique do cliente).
@@ -524,11 +525,102 @@ def reset(token: str = Form(...), password: str = Form(...)):
 
 
 # ---------------------------------------------------------------- dashboard
+# Área logada em linguagem simples (sem PAS/P&L/agentes na tela):
+# "nota do produto", "lucro e prejuízo", "verificações automáticas".
+DASH_STRINGS = {
+    "pt": {
+        "hello": "Olá", "plan": "Plano",
+        "checks_month": "Análises de produto no mês",
+        "change_plan": "Mudar de plano", "logout": "Sair",
+        "analyze_title": "Analisar produto",
+        "product": "Produto", "product_ph": "Nome do produto",
+        "searches": "Buscas por mês",
+        "trend": "Interesse pelo produto (0 a 100)",
+        "cost": "Custo no fornecedor", "price": "Preço de venda",
+        "crowded": "Quanta gente já vende isso (0 a 100)",
+        "shipping": "Prazo de entrega (dias)",
+        "analyze_btn": "Ver a nota do produto",
+        "store_title": "Conectar loja Shopify",
+        "store_domain": "Endereço da loja",
+        "store_key": "Chave de acesso da loja",
+        "connect": "Conectar",
+        "store_note": "Chave guardada com segurança, nunca exibida.",
+        "no_store": "Nenhuma loja conectada.",
+        "money_title": "Lucro e prejuízo",
+        "no_money": "Nenhuma venda registrada ainda.",
+        "money_line": "Entrou <b>${net:.2f}</b> · Saiu <b>${costs:.2f}</b>"
+                      " · Resultado <b>${profit:.2f}</b>"
+                      " ({n} movimentações)",
+        "candidates": "Produtos que você analisou",
+        "col_product": "Produto", "col_score": "Nota do produto",
+        "col_verdict": "O que fazer", "col_status": "Situação",
+        "no_candidates": "Nenhum produto ainda. Analise o primeiro acima.",
+        "order_btn": "Pedir no fornecedor",
+        "orders": "Pedidos no fornecedor",
+        "col_order": "Pedido", "col_supplier": "Fornecedor",
+        "col_items": "Itens", "confirm_buy": "Confirmar compra",
+        "no_orders": "Nenhum pedido ainda.",
+        "orders_note": "O sistema prepara o pedido; a compra só acontece"
+                       " quando você confirma.",
+        "auto_checks": "Verificações automáticas",
+        "cycles": {"manual": "quando você pedir", "daily": "todo dia",
+                   "6h": "a cada 6 horas", "continuous": "o tempo todo"},
+        "verdicts": {"aggressive": "Aposta mais forte", "test": "Testa",
+                     "discard": "Descarta"},
+        "statuses": {"candidate": "Analisado", "draft": "Aguardando você",
+                     "confirmed": "Confirmado", "connected": "Conectada"},
+    },
+    "en": {
+        "hello": "Hello", "plan": "Plan",
+        "checks_month": "Product checks this month",
+        "change_plan": "Change plan", "logout": "Log out",
+        "analyze_title": "Check a product",
+        "product": "Product", "product_ph": "Product name",
+        "searches": "Searches per month",
+        "trend": "Interest in this product (0 to 100)",
+        "cost": "Supplier cost", "price": "Selling price",
+        "crowded": "How many already sell this (0 to 100)",
+        "shipping": "Delivery time (days)",
+        "analyze_btn": "See the product score",
+        "store_title": "Connect your Shopify store",
+        "store_domain": "Store address",
+        "store_key": "Store access key",
+        "connect": "Connect",
+        "store_note": "Key stored safely, never shown.",
+        "no_store": "No store connected yet.",
+        "money_title": "Profit and loss",
+        "no_money": "No sales recorded yet.",
+        "money_line": "In <b>${net:.2f}</b> · Out <b>${costs:.2f}</b>"
+                      " · Result <b>${profit:.2f}</b> ({n} movements)",
+        "candidates": "Products you checked",
+        "col_product": "Product", "col_score": "Product score",
+        "col_verdict": "What to do", "col_status": "Status",
+        "no_candidates": "No products yet. Check your first one above.",
+        "order_btn": "Order from supplier",
+        "orders": "Supplier orders",
+        "col_order": "Order", "col_supplier": "Supplier",
+        "col_items": "Items", "confirm_buy": "Confirm purchase",
+        "no_orders": "No orders yet.",
+        "orders_note": "The system prepares the order; the purchase only"
+                       " happens when you confirm.",
+        "auto_checks": "Automatic checks",
+        "cycles": {"manual": "when you ask", "daily": "every day",
+                   "6h": "every 6 hours", "continuous": "all the time"},
+        "verdicts": {"aggressive": "Go stronger", "test": "Test it",
+                     "discard": "Skip it"},
+        "statuses": {"candidate": "Checked", "draft": "Waiting for you",
+                     "confirmed": "Confirmed", "connected": "Connected"},
+    },
+}
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, msg: str = ""):
     user, redirect = require_user(request)
     if redirect:
         return redirect
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    t = DASH_STRINGS[lang]
     plan = plan_of(user)
     used = db.usage_count(user["id"], "pas_analysis")
     with db.conn() as c:
@@ -542,88 +634,90 @@ def dashboard(request: Request, msg: str = ""):
             "SELECT * FROM purchase_orders WHERE user_id=? ORDER BY id DESC LIMIT 20",
             (user["id"],))]
 
-    # P&L do tenant a partir das transações persistidas do núcleo
-    pnl_html = "<p class='mut'>Sem transações registradas ainda.</p>"
+    money_html = f"<p class='mut'>{t['no_money']}</p>"
     try:
         from core.treasury_engine import TreasuryEngine
         pnl = TreasuryEngine().generate_pnl()
-        pnl_html = (
-            f"<p>Receita líquida <b>${pnl.net_revenue:.2f}</b> · Custos "
-            f"<b>${pnl.total_costs:.2f}</b> · Lucro líquido <b>${pnl.net_profit:.2f}</b> "
-            f"({pnl.transactions_count} transações)</p>"
-        )
+        money_html = "<p>" + t["money_line"].format(
+            net=pnl.net_revenue, costs=pnl.total_costs,
+            profit=pnl.net_profit, n=pnl.transactions_count) + "</p>"
     except Exception:
         pass
 
+    def status_label(s):
+        return html.escape(t["statuses"].get(s, s or "-"))
+
     cand_rows = "".join(
         f"<tr><td>{html.escape(c['name'])}</td><td>{c['pas_score'] or 0:.1f}</td>"
-        f"<td><span class='badge'>{html.escape(c['tier'] or '-')}</span></td>"
-        f"<td>{html.escape(c['status'])}</td>"
+        f"<td><span class='badge'>{html.escape(t['verdicts'].get(c['tier'], c['tier'] or '-'))}</span></td>"
+        f"<td>{status_label(c['status'])}</td>"
         f"<td><form method='post' action='/orders/cj/draft'>"
         f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
-        f"<button class='btn btn2' type='submit'>Pedido CJ</button></form></td></tr>"
+        f"<button class='btn btn2' type='submit'>{t['order_btn']}</button></form></td></tr>"
         for c in candidates
-    ) or "<tr><td colspan='5' class='mut'>Nenhum candidato ainda. Rode uma análise PAS abaixo.</td></tr>"
+    ) or f"<tr><td colspan='5' class='mut'>{t['no_candidates']}</td></tr>"
 
     store_rows = "".join(
         f"<tr><td>{html.escape(s['platform'])}</td><td>{html.escape(s['domain'])}</td>"
-        f"<td>{html.escape(s['status'])}</td></tr>" for s in stores
-    ) or "<tr><td colspan='3' class='mut'>Nenhuma loja conectada.</td></tr>"
+        f"<td>{status_label(s['status'])}</td></tr>" for s in stores
+    ) or f"<tr><td colspan='3' class='mut'>{t['no_store']}</td></tr>"
 
     order_rows = "".join(
         f"<tr><td>#{o['id']}</td><td>{html.escape(o['supplier'].upper())}</td>"
-        f"<td>{o['quantity']} × ${o['unit_cost']:.2f}</td><td>{html.escape(o['status'])}</td>"
+        f"<td>{o['quantity']} × ${o['unit_cost']:.2f}</td><td>{status_label(o['status'])}</td>"
         + (f"<td><form method='post' action='/orders/{o['id']}/confirm'>"
-           f"<button class='btn' type='submit'>Confirmar compra</button></form></td>"
+           f"<button class='btn' type='submit'>{t['confirm_buy']}</button></form></td>"
            if o["status"] == "draft" else "<td></td>")
         + "</tr>"
         for o in orders
-    ) or "<tr><td colspan='5' class='mut'>Nenhum pedido de compra.</td></tr>"
+    ) or f"<tr><td colspan='5' class='mut'>{t['no_orders']}</td></tr>"
 
     notice = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
     admin_link = ' · <a href="/admin">Admin</a>' if user.get("is_admin") else ""
+    cycle = t["cycles"].get(plan["agent_cycles"], plan["agent_cycles"])
     body = f"""
-    <h1>Olá, {html.escape(user.get('name') or user['email'])}</h1>{notice}
-    <p>Plano <span class="badge">{plan['name']}</span> ·
-    Análises PAS no mês: <b>{used}/{plan['pas_analyses_month']}</b> ·
-    <a href="/pricing">Mudar de plano</a>{admin_link}</p>
-    <form method="post" action="/logout"><button class="btn btn2">Sair</button></form>
+    <h1>{t['hello']}, {html.escape(user.get('name') or user['email'])}</h1>{notice}
+    <p>{t['plan']} <span class="badge">{plan['name']}</span> ·
+    {t['checks_month']}: <b>{used}/{plan['pas_analyses_month']}</b> ·
+    {t['auto_checks']}: <b>{cycle}</b> ·
+    <a href="/pricing?lang={lang}">{t['change_plan']}</a>{admin_link}</p>
+    <form method="post" action="/logout"><button class="btn btn2">{t['logout']}</button></form>
 
     <div class="grid" style="margin-top:20px">
-      <div class="card"><h3>Analisar produto (PAS)</h3>
+      <div class="card"><h3>{t['analyze_title']}</h3>
       <form method="post" action="/analyze">
-        <label>Produto<input name="name" required placeholder="Nome do produto"></label>
-        <label>Buscas/mês<input name="search_volume" type="number" value="50000"></label>
-        <label>Velocidade de tendência (0-100)<input name="trend_velocity" type="number" value="70"></label>
-        <label>Custo do fornecedor<input name="cost" type="number" step="0.01" value="30"></label>
-        <label>Preço de venda<input name="price" type="number" step="0.01" value="89.90"></label>
-        <label>Saturação do mercado (0-100)<input name="saturation" type="number" value="40"></label>
-        <label>Prazo de envio (dias)<input name="shipping_days" type="number" value="10"></label>
-        <button class="btn" type="submit">Calcular PAS</button>
+        <label>{t['product']}<input name="name" required placeholder="{t['product_ph']}"></label>
+        <label>{t['searches']}<input name="search_volume" type="number" value="50000"></label>
+        <label>{t['trend']}<input name="trend_velocity" type="number" value="70"></label>
+        <label>{t['cost']}<input name="cost" type="number" step="0.01" value="30"></label>
+        <label>{t['price']}<input name="price" type="number" step="0.01" value="89.90"></label>
+        <label>{t['crowded']}<input name="saturation" type="number" value="40"></label>
+        <label>{t['shipping']}<input name="shipping_days" type="number" value="10"></label>
+        <button class="btn" type="submit">{t['analyze_btn']}</button>
       </form></div>
 
-      <div class="card"><h3>Conectar loja Shopify</h3>
+      <div class="card"><h3>{t['store_title']}</h3>
       <form method="post" action="/stores/connect">
-        <label>Domínio da loja<input name="domain" required placeholder="minhaloja.myshopify.com"></label>
-        <label>Access token<input name="access_token" type="password" placeholder="shpat_..."></label>
-        <button class="btn" type="submit">Conectar</button>
-        <p class="mut">Token guardado criptografado, nunca exibido.</p>
+        <label>{t['store_domain']}<input name="domain" required placeholder="minhaloja.myshopify.com"></label>
+        <label>{t['store_key']}<input name="access_token" type="password" placeholder="shpat_..."></label>
+        <button class="btn" type="submit">{t['connect']}</button>
+        <p class="mut">{t['store_note']}</p>
       </form>
       <table>{store_rows}</table></div>
 
-      <div class="card"><h3>P&amp;L</h3>{pnl_html}</div>
+      <div class="card"><h3>{t['money_title']}</h3>{money_html}</div>
     </div>
 
-    <h2>Produtos candidatos</h2>
-    <div class="card"><table><tr><th>Produto</th><th>PAS</th><th>Tier</th><th>Status</th><th></th></tr>
+    <h2>{t['candidates']}</h2>
+    <div class="card"><table><tr><th>{t['col_product']}</th><th>{t['col_score']}</th><th>{t['col_verdict']}</th><th>{t['col_status']}</th><th></th></tr>
     {cand_rows}</table></div>
 
-    <h2>Pedidos de compra (CJ semiautomático)</h2>
-    <div class="card"><table><tr><th>Pedido</th><th>Fornecedor</th><th>Itens</th><th>Status</th><th></th></tr>
+    <h2>{t['orders']}</h2>
+    <div class="card"><table><tr><th>{t['col_order']}</th><th>{t['col_supplier']}</th><th>{t['col_items']}</th><th>{t['col_status']}</th><th></th></tr>
     {order_rows}</table>
-    <p class="mut">Rascunho gerado pelo sistema; a compra só acontece quando você confirma.</p></div>
+    <p class="mut">{t['orders_note']}</p></div>
     """
-    return page("Dashboard", body, user.get("lang") or "pt")
+    return page("Dashboard", body, lang)
 
 
 @app.post("/analyze")
@@ -679,8 +773,13 @@ def analyze(request: Request, name: str = Form(...),
              result.tier.value, db.now_iso()),
         )
     db.record_usage(user["id"], "pas_analysis")
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    verdict = DASH_STRINGS[lang]["verdicts"].get(result.tier.value,
+                                                 result.tier.value)
+    label = "Product score" if lang == "en" else "Nota do produto"
     return RedirectResponse(
-        f"/dashboard?msg=PAS+de+{name}:+{result.pas_score:.1f}+({result.tier.value})",
+        "/dashboard?msg=" + quote_plus(
+            f"{label}: {name} tirou {result.pas_score:.1f} — {verdict}."),
         status_code=303)
 
 
@@ -753,37 +852,40 @@ def billing_checkout(request: Request, plan: str = "starter"):
     <p><a href="/dashboard">Voltar ao dashboard</a></p>""", lang)
 
 
+@app.get("/billing/return", response_class=HTMLResponse)
+def billing_return(request: Request, lang: str = ""):
+    """Retorno do checkout: só informa. NUNCA libera plano aqui — a
+    liberação acontece quando o provedor confirma o pagamento no webhook."""
+    user = current_user(request)
+    lang = lang or (user.get("lang") if user else "pt")
+    if lang == "en":
+        title, body = "Payment being confirmed", """
+        <h1>Payment being confirmed</h1>
+        <div class="card"><p class="mut" style="font-size:17px">Thanks!
+        Your payment is being confirmed by the payment provider. As soon as
+        it is confirmed, your plan unlocks automatically — you don't need to
+        do anything else. This can take a few minutes.</p>
+        <p><a class="btn" href="/dashboard">Go to my dashboard</a></p></div>"""
+    else:
+        title, body = "Pagamento em confirmação", """
+        <h1>Pagamento em confirmação</h1>
+        <div class="card"><p class="mut" style="font-size:17px">Obrigado!
+        Seu pagamento está em confirmação com o provedor de pagamento.
+        Assim que ele confirmar, seu plano libera automaticamente — você
+        não precisa fazer mais nada. Pode levar alguns minutos.</p>
+        <p><a class="btn" href="/dashboard">Ir para o meu painel</a></p></div>"""
+    return page(title, body, lang if lang in ("pt", "en") else "pt")
+
+
 @app.post("/billing/webhook")
 async def billing_webhook(request: Request):
-    """Ativação de plano SOMENTE com confirmação do provedor.
-
-    Exige header X-DropCruner-Billing-Secret igual a
-    DROPCRUNER_BILLING_WEBHOOK_SECRET (a ponte MP/Stripe assina a chamada).
-    Payload: {"email": ..., "plan": "pro", "provider": "mercadopago",
-              "external_id": "...", "status": "approved"}
-    """
-    secret = os.getenv("DROPCRUNER_BILLING_WEBHOOK_SECRET", "")
-    if not secret or request.headers.get("x-dropcruner-billing-secret") != secret:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    data = await request.json()
-    if data.get("status") not in ("approved", "paid", "active"):
-        return {"received": True, "activated": False}
-    plan = data.get("plan", "")
-    if plan not in PLANS:
-        return JSONResponse({"error": "unknown plan"}, status_code=400)
-    with db.conn() as c:
-        user = c.execute("SELECT id FROM users WHERE email=?",
-                         ((data.get("email") or "").strip().lower(),)).fetchone()
-        if not user:
-            return JSONResponse({"error": "unknown user"}, status_code=404)
-        c.execute("UPDATE users SET plan=?, plan_status='active' WHERE id=?",
-                  (plan, user["id"]))
-        c.execute(
-            "UPDATE subscriptions SET status='active', external_id=?, updated_at=?"
-            " WHERE user_id=? AND plan=? AND status='pending'",
-            (data.get("external_id", ""), db.now_iso(), user["id"], plan),
-        )
-    return {"received": True, "activated": True, "plan": plan}
+    """Confirmação do provedor (Mercado Pago / Stripe). Ver app/billing.py:
+    assinatura ou segredo válido, plano só com pagamento confirmado,
+    idempotência por evento e ledger de billing gravado."""
+    from app.billing import handle_webhook
+    raw = await request.body()
+    status, payload = handle_webhook(raw, request.headers)
+    return JSONResponse(payload, status_code=status)
 
 
 # ---------------------------------------------------------------- CJ

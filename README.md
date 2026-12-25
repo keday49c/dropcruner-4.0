@@ -210,3 +210,15 @@ OAuth Client ID/Secret próprio do DropCruner criado pelo dono no Google
 Cloud (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, redirect
 `https://dropcruner.lamayoai.com/auth/google/callback`). Até lá, o botão
 não é exibido — nada de recurso anunciado sem funcionar.
+
+Billing: plano pago só ativa com pagamento confirmado no
+`POST /billing/webhook` — nunca por clique ou retorno do checkout
+(`/billing/return` só informa "pagamento em confirmação"). Stripe valida
+`Stripe-Signature` se `STRIPE_WEBHOOK_SECRET` existir; Mercado Pago
+confirma o estado na API se `DROPCRUNER_MP_ACCESS_TOKEN` existir, ou
+valida `x-signature` com `DROPCRUNER_MP_WEBHOOK_SECRET`; sem isso, exige
+o header `X-DropCruner-Billing-Secret`. Eventos são idempotentes
+(`billing_ledger`, UNIQUE provider+event_id), cancelamento confirmado
+volta para Free e tudo fica no ledger. Dashboard em linguagem simples
+(nota do produto, lucro e prejuízo, verificações automáticas) PT/EN pelo
+idioma do usuário. Testes: `python tests/test_billing.py`.
