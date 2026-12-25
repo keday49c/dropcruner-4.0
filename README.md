@@ -196,14 +196,24 @@ Produção exige `DROPCRUNER_SECRET`, `DROPCRUNER_ENCRYPTION_KEY` (Fernet),
 `DROPCRUNER_ADMIN_EMAIL`, `DROPCRUNER_BILLING_WEBHOOK_SECRET`,
 `DROPCRUNER_SECURE_COOKIE=1` atrás de HTTPS e os links `CHECKOUT_*`.
 
-Conta: cadastro distingue e-mail já cadastrado de erro temporário, senha
-mínima de 8 caracteres validada no servidor, logout por GET e POST, e
-recuperação de senha em `/forgot` + `/reset` (token de 1 hora guardado
+Conta: telas premium com selo GPT-6.3, e-mail preservado após erro e
+erros específicos e humanos — login com e-mail sem conta diz "Não achamos
+conta com esse e-mail" e oferece criar conta com o e-mail preenchido;
+senha errada diz "Essa conta existe, mas a senha não confere" e oferece
+"Esqueci minha senha"; cadastro com e-mail existente leva pro login
+preenchido. Senha mínima de 8 caracteres validada no servidor, logout por
+GET e POST, recuperação em `/forgot` + `/reset` (token de 1 hora guardado
 como hash, uso único, troca derruba sessões antigas). O e-mail de
 redefinição só sai com SMTP configurado por ambiente
 (`DROPCRUNER_SMTP_HOST/PORT/USER/PASSWORD/FROM` + `DROPCRUNER_BASE_URL`);
-sem SMTP o token fica registrado no banco e a tela responde de forma
-neutra. Testes: `python tests/test_auth.py`.
+sem SMTP a tela avisa honestamente que o envio ainda não está ligado e
+direciona pro suporte — nunca promete e-mail que não sai. Para ligar com
+o Azure Email do domínio `lamayoai.com` (já verificado): criar credencial
+SMTP própria do DropCruner no recurso de e-mail (nunca copiar segredo de
+outro produto), gravar as variáveis acima só no
+`F:\DropCruner\dropcruner.env` da VM por rota segura, reiniciar a tarefa
+`DropCrunerDavid` e provar com um pedido real de redefinição.
+Testes: `python tests/test_auth.py`.
 
 Pendência preparada, sem credencial inventada: login com Google exige um
 OAuth Client ID/Secret próprio do DropCruner criado pelo dono no Google

@@ -34,8 +34,9 @@ def test_signup_duplicado_mensagem_certa():
     assert signup(c, "dup@teste.com").status_code == 303
     r = signup(TestClient(app, raise_server_exceptions=False), "dup@teste.com")
     loc = unquote_plus(r.headers["location"])
-    assert r.status_code == 303 and loc.startswith("/signup?error=")
-    assert "já tem conta" in loc and "Esqueci minha senha" in loc
+    assert r.status_code == 303 and loc.startswith("/login?error=")
+    assert "já existe" in loc and "Esqueci minha senha" in loc
+    assert "email=dup@teste.com" in loc and "state=exists" in loc
 
 
 def test_signup_senha_curta_e_email_invalido():
@@ -64,7 +65,10 @@ def test_login_errado_e_logout_get():
     r = c.post("/login", data={"email": "logout@teste.com",
                                "password": "errada-123"},
                follow_redirects=False)
-    assert "inválidos" in unquote_plus(r.headers["location"])
+    loc = unquote_plus(r.headers["location"])
+    assert "Essa conta existe, mas a senha não confere" in loc
+    assert "email=logout@teste.com" in loc
+    assert "state=wrong_password" in loc
     # senha certa volta a entrar; logout POST continua funcionando
     r = c.post("/login", data={"email": "logout@teste.com",
                                "password": "senha-forte-123"},
@@ -84,13 +88,12 @@ def test_forgot_neutro_e_reset_valido():
         r = c.post("/forgot", data={"email": "reset@teste.com"},
                    follow_redirects=False)
         assert r.status_code == 303
-        assert "Se este e-mail tiver conta" in unquote_plus(
-            r.headers["location"])
-        # e-mail sem conta: mesma mensagem neutra, nenhum envio
+        assert "Enviamos um link" in unquote_plus(r.headers["location"])
+        # e-mail sem conta: mensagem específica, nenhum envio
         sent.clear()
         r = c.post("/forgot", data={"email": "ninguem@teste.com"},
                    follow_redirects=False)
-        assert "Se este e-mail tiver conta" in unquote_plus(
+        assert "Não achamos conta com esse e-mail" in unquote_plus(
             r.headers["location"])
         assert sent == {}
         c.post("/forgot", data={"email": "reset@teste.com"})
@@ -116,7 +119,7 @@ def test_forgot_neutro_e_reset_valido():
     r = c.post("/login", data={"email": "reset@teste.com",
                                "password": "senha-forte-123"},
                follow_redirects=False)
-    assert "inválidos" in unquote_plus(r.headers["location"])
+    assert "senha não confere" in unquote_plus(r.headers["location"])
     r = c.post("/login", data={"email": "reset@teste.com",
                                "password": "nova-senha-456"},
                follow_redirects=False)
@@ -164,6 +167,36 @@ def test_paginas_auth_mobile_e_mostrar_senha():
     assert "/forgot" in c.get("/login").text
 
 
+def test_login_email_inexistente_e_tela_premium():
+    c = TestClient(app, raise_server_exceptions=False)
+    r = c.post("/login", data={"email": "ninguem2@teste.com",
+                               "password": "qualquer-123"},
+               follow_redirects=False)
+    loc = unquote_plus(r.headers["location"])
+    assert "Não achamos conta com esse e-mail" in loc
+    assert "state=no_account" in loc
+    page = c.get(r.headers["location"]).text
+    assert "ninguem2@teste.com" in page  # e-mail preservado
+    assert "Criar conta grátis" in page
+    assert "Powered by GPT-6.3" in page and "auth-wrap" in page
+    assert 'autocomplete="username"' in page
+    assert 'autocomplete="current-password"' in page
+    # senha errada: tela oferece esqueci minha senha com e-mail preenchido
+    assert signup(c, "tela@teste.com").status_code == 303
+    r = TestClient(app, raise_server_exceptions=False).post(
+        "/login", data={"email": "tela@teste.com", "password": "errada-123"},
+        follow_redirects=False)
+    page = c.get(r.headers["location"]).text
+    assert "Essa conta existe, mas a senha não confere" in page
+    assert "/forgot?email=tela" in page
+    assert "não a senha de outro site" in page
+    # cadastro preserva e-mail/nome após erro
+    r = c.post("/signup", data={"name": "Maria", "email": "maria@teste.com",
+                                "password": "123", "plan": "free",
+                                "lang": "pt"}, follow_redirects=False)
+    page = c.get(r.headers["location"]).text
+    assert "maria@teste.com" in page and "Maria" in page
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
@@ -177,3 +210,5 @@ if __name__ == "__main__":
                 traceback.print_exc()
                 print(f"FAIL {name}: {e}")
     sys.exit(1 if failed else 0)
+
+
