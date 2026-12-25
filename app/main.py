@@ -85,7 +85,7 @@ def page(title: str, body: str, lang: str = "pt") -> HTMLResponse:
 <title>{html.escape(title)} — DropCruner</title>
 <style>
 :root{{--bg:#0b0f1a;--card:#141b2e;--line:#24304d;--txt:#eef2ff;--mut:#9fb0d0;--acc:#7c5cff;--acc2:#00d4a6}}
-*{{box-sizing:border-box}}body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}}
+*{{box-sizing:border-box}}body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(900px 500px at 85% -10%,#2a1b5e 0,transparent 60%),radial-gradient(800px 480px at -10% 0,#06392e 0,transparent 55%),var(--bg);color:var(--txt);line-height:1.5}}
 .wrap{{max-width:1080px;margin:0 auto;padding:24px 18px 64px}}
 nav{{display:flex;flex-wrap:wrap;gap:10px 16px;justify-content:space-between;align-items:center;padding:14px 0}}
 .nav-links{{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}}
@@ -93,12 +93,24 @@ nav{{display:flex;flex-wrap:wrap;gap:10px 16px;justify-content:space-between;ali
 .logo{{font-weight:800;font-size:22px;letter-spacing:.3px}}.logo span{{color:var(--acc2)}}
 a{{color:var(--acc2);text-decoration:none}}a:hover{{text-decoration:underline}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}}
-.card{{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}}
-.auth-card{{max-width:460px;width:100%}}
+.card{{background:linear-gradient(180deg,#18223c,#121a2e);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 18px 40px rgba(0,0,0,.35)}}
+.auth-wrap{{max-width:480px;margin:36px auto 0}}
+.auth-head{{text-align:center;margin-bottom:18px}}
+.auth-head h1{{font-size:clamp(30px,6vw,40px);margin:10px 0 6px;letter-spacing:-.5px}}
+.auth-head p{{color:var(--mut);margin:0;font-size:16px}}
+.auth-badge{{display:inline-block;background:var(--acc2);color:#06251d;font-weight:800;font-size:13px;letter-spacing:.4px;padding:6px 14px;border-radius:999px}}
+.auth-card{{max-width:480px;width:100%}}
+.auth-card .btn{{width:100%;font-size:16px;padding:14px 18px}}
+.auth-alt{{text-align:center;color:var(--mut);margin:16px 0 0}}
+.auth-actions{{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}}
+.auth-actions .btn{{flex:1 1 180px}}
+.field-hint{{color:var(--mut);font-size:13px;margin:-8px 0 14px}}
+.empty{{border:1px dashed var(--line);border-radius:14px;padding:18px;color:var(--mut);text-align:center}}
+.empty b{{color:var(--txt);display:block;margin-bottom:4px}}
 .price{{font-size:34px;font-weight:800}}.mut{{color:var(--mut)}}
-.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:44px;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}}
+.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:48px;background:linear-gradient(135deg,#7c5cff,#5b3df0);color:#fff;border:0;border-radius:12px;padding:12px 20px;font-weight:700;cursor:pointer;box-shadow:0 8px 22px rgba(124,92,255,.35)}}.btn:hover{{filter:brightness(1.1);text-decoration:none}}
 .btn2{{background:transparent;border:1px solid var(--line);color:var(--txt)}}
-input,select{{width:100%;min-height:44px;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1526;color:var(--txt);margin:6px 0 14px}}
+input,select{{width:100%;min-height:48px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:#0e1526;color:var(--txt);margin:6px 0 14px;font-size:16px}}input:focus,select:focus{{outline:2px solid var(--acc2);outline-offset:1px;border-color:transparent}}label{{font-weight:600}}
 .pw-wrap{{position:relative;display:block}}
 .pw-wrap input{{padding-right:96px}}
 .pw-toggle{{position:absolute;right:6px;top:12px;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--mut);cursor:pointer;font-size:13px}}
@@ -107,7 +119,7 @@ input,select{{width:100%;min-height:44px;padding:11px;border-radius:10px;border:
 nav{{flex-direction:column;align-items:flex-start}}
 .nav-links{{width:100%}}
 .nav-links .btn{{flex:1}}
-.auth-card{{max-width:none}}
+.auth-card{{max-width:none}}.auth-wrap{{margin-top:14px}}
 .hero{{padding:28px 0 20px}}
 table{{display:block;overflow-x:auto}}
 }}
@@ -138,8 +150,8 @@ details.adjust{{margin:14px 0}}details.adjust summary{{cursor:pointer;color:var(
 .est-box{{border:1px dashed var(--line);border-radius:12px;padding:14px 16px;margin:14px 0}}
 .sim-form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 16px}}
 @media (max-width:640px){{.cta-row .btn{{flex:1 1 100%}}.sim-result{{padding:20px 16px}}}}
-.err{{background:#3a1622;border:1px solid #7a2440;padding:12px;border-radius:10px}}
-.ok{{background:#0f2e26;border:1px solid #1d6b55;padding:12px;border-radius:10px}}
+.err{{background:#3a1622;border:1px solid #a33a5c;padding:14px 16px;border-radius:14px;margin:0 0 16px}}.err b{{display:block;margin-bottom:2px}}
+.ok{{background:#0f2e26;border:1px solid #1d6b55;padding:14px 16px;border-radius:14px;margin:0 0 16px}}
 footer{{border-top:1px solid var(--line);margin-top:48px;padding-top:18px;color:var(--mut);font-size:14px}}
 </style></head><body><div class="wrap">
 <nav><div class="logo">Drop<span>Cruner</span></div>
@@ -687,9 +699,25 @@ def password_field(autocomplete: str, minlength: bool = False) -> str:
             f'aria-label="Mostrar senha">Mostrar</button></span>{hint}</label>')
 
 
-def _redirect_error(path: str, message: str) -> RedirectResponse:
-    return RedirectResponse(f"{path}?error={quote_plus(message)}",
-                            status_code=303)
+def _redirect_error(path: str, message: str, **params: str) -> RedirectResponse:
+    qs = "&".join(f"{k}={quote_plus(v)}" for k, v in params.items() if v)
+    url = f"{path}?error={quote_plus(message)}"
+    if qs:
+        url += "&" + qs
+    return RedirectResponse(url, status_code=303)
+
+
+def auth_shell(title: str, subtitle: str, inner: str) -> str:
+    """Moldura premium das telas de conta: selo GPT-6.3 + card central."""
+    return f"""
+    <section class="auth-wrap">
+      <div class="auth-head">
+        <span class="auth-badge">Powered by GPT-6.3</span>
+        <h1>{html.escape(title)}</h1>
+        <p>{html.escape(subtitle)}</p>
+      </div>
+      {inner}
+    </section>"""
 
 
 def send_password_reset_email(email: str, token: str) -> bool:
@@ -733,19 +761,28 @@ def send_password_reset_email(email: str, token: str) -> bool:
 
 
 @app.get("/signup", response_class=HTMLResponse)
-def signup_form(plan: str = "free", lang: str = "pt", error: str = ""):
+def signup_form(plan: str = "free", lang: str = "pt", error: str = "",
+                email: str = "", name: str = ""):
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
-    return page("Criar conta", f"""
-    <h1>Criar conta grátis</h1>{err}
+    inner = f"""
+    {err}
     <form method="post" action="/signup" class="card auth-card">
-      <label>Nome<input name="name" autocomplete="name"></label>
-      <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
+      <label>Nome<input name="name" autocomplete="name"
+        value="{html.escape(name)}"></label>
+      <label>E-mail<input name="email" type="email" required
+        autocomplete="username" value="{html.escape(email)}"></label>
       {password_field("new-password", minlength=True)}
+      <p class="field-hint">Crie uma senha só pro DropCruner — não use a
+      senha de outro site.</p>
       <input type="hidden" name="plan" value="{html.escape(plan)}">
       <input type="hidden" name="lang" value="{html.escape(lang)}">
-      <button class="btn" type="submit">Criar conta</button>
-      <p class="mut">Já tem conta? <a href="/login">Entrar</a></p>
-    </form>""", lang)
+      <button class="btn" type="submit">Criar conta grátis</button>
+      <p class="auth-alt">Já tem conta?
+        <a href="/login?email={quote_plus(email)}">Entrar</a></p>
+    </form>"""
+    return page("Criar conta", auth_shell(
+        "Criar conta grátis",
+        "Sem cartão. Você aprova cada passo.", inner), lang)
 
 
 @app.post("/signup")
@@ -753,13 +790,15 @@ def signup(name: str = Form(""), email: str = Form(...),
            password: str = Form(...), plan: str = Form("free"),
            lang: str = Form("pt")):
     email = email.strip().lower()
+    keep = {"email": email, "name": name.strip(), "plan": plan, "lang": lang}
     if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
         return _redirect_error(
-            "/signup", "Informe um e-mail válido para criar a conta.")
+            "/signup", "Informe um e-mail válido para criar a conta.", **keep)
     if len(password) < MIN_PASSWORD_LEN:
         return _redirect_error(
             "/signup",
-            f"A senha precisa ter pelo menos {MIN_PASSWORD_LEN} caracteres.")
+            f"A senha precisa ter pelo menos {MIN_PASSWORD_LEN} caracteres.",
+            **keep)
     admin_email = os.getenv("DROPCRUNER_ADMIN_EMAIL", "").strip().lower()
     is_admin = 1 if admin_email and email == admin_email else 0
     # Conta nasce Free; plano pago só ativa após pagamento confirmado.
@@ -775,15 +814,17 @@ def signup(name: str = Form(""), email: str = Form(...),
     except sqlite3.IntegrityError:
         # Só duplicidade de e-mail cai aqui; nunca mascarar outro erro.
         return _redirect_error(
-            "/signup",
-            "Este e-mail já tem conta no DropCruner. "
-            "Entre com sua senha ou use “Esqueci minha senha”.")
+            "/login",
+            "Essa conta já existe. Entre com sua senha do DropCruner "
+            "(não é a senha de outro site) ou toque em "
+            "“Esqueci minha senha”.",
+            email=email, state="exists")
     except Exception:
         log.exception("erro interno no cadastro")
         return _redirect_error(
             "/signup",
             "Erro temporário ao criar sua conta. Tente de novo em "
-            "instantes; se persistir, fale com o suporte.")
+            "instantes; se persistir, fale com o suporte.", **keep)
     resp = start_session(user_id)
     if plan in PLANS and plan != "free":
         resp.headers["location"] = f"/billing/checkout?plan={plan}"
@@ -791,28 +832,61 @@ def signup(name: str = Form(""), email: str = Form(...),
 
 
 @app.get("/login", response_class=HTMLResponse)
-def login_form(error: str = "", msg: str = ""):
-    err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+def login_form(error: str = "", msg: str = "", email: str = "",
+               state: str = ""):
+    actions = ""
+    if state in ("wrong_password", "exists"):
+        actions = f"""
+        <div class="auth-actions">
+          <a class="btn btn2" href="/forgot?email={quote_plus(email)}">
+            Esqueci minha senha</a>
+        </div>"""
+    elif state == "no_account":
+        actions = f"""
+        <div class="auth-actions">
+          <a class="btn" href="/signup?email={quote_plus(email)}">
+            Criar conta grátis</a>
+        </div>"""
+    err = (f'<div class="err"><b>{html.escape(error)}</b>{actions}</div>'
+           if error else "")
     ok = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
-    return page("Entrar", f"""
-    <h1>Entrar</h1>{err}{ok}
+    inner = f"""
+    {err}{ok}
     <form method="post" action="/login" class="card auth-card">
-      <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
+      <label>E-mail<input name="email" type="email" required
+        autocomplete="username" value="{html.escape(email)}"></label>
       {password_field("current-password")}
+      <p class="field-hint">Use a senha que você criou no DropCruner —
+      não a senha de outro site. Toque em Mostrar pra conferir.</p>
       <button class="btn" type="submit">Entrar</button>
-      <p class="mut"><a href="/forgot">Esqueci minha senha</a></p>
-      <p class="mut">Sem conta? <a href="/signup">Começar grátis</a></p>
-    </form>""")
+      <p class="auth-alt"><a href="/forgot?email={quote_plus(email)}">
+        Esqueci minha senha</a></p>
+      <p class="auth-alt">Sem conta?
+        <a href="/signup?email={quote_plus(email)}">Começar grátis</a></p>
+    </form>"""
+    return page("Entrar", auth_shell(
+        "Entrar", "Que bom te ver de novo.", inner))
 
 
 @app.post("/login")
 def login(email: str = Form(...), password: str = Form(...)):
+    email = email.strip().lower()
     with db.conn() as c:
         row = c.execute("SELECT * FROM users WHERE email=?",
-                        (email.strip().lower(),)).fetchone()
-    if not row or not verify_password(password, row["password_hash"]):
+                        (email,)).fetchone()
+    if not row:
         return _redirect_error(
-            "/login", "E-mail ou senha inválidos. Confira e tente de novo.")
+            "/login",
+            "Não achamos conta com esse e-mail. Confira se digitou "
+            "certo ou crie sua conta grátis.",
+            email=email, state="no_account")
+    if not verify_password(password, row["password_hash"]):
+        return _redirect_error(
+            "/login",
+            "Essa conta existe, mas a senha não confere. Confira a "
+            "senha do DropCruner (não a de outro site) ou toque em "
+            "“Esqueci minha senha”.",
+            email=email, state="wrong_password")
     return start_session(row["id"])
 
 
@@ -826,31 +900,45 @@ def logout(request: Request):
     return resp
 
 
+def password_reset_email_configured() -> bool:
+    return bool(os.getenv("DROPCRUNER_SMTP_HOST", ""))
+
+
 @app.get("/forgot", response_class=HTMLResponse)
-def forgot_form(msg: str = ""):
+def forgot_form(msg: str = "", error: str = "", email: str = ""):
     ok = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
-    return page("Recuperar senha", f"""
-    <h1>Esqueci minha senha</h1>{ok}
+    err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+    notice = "" if password_reset_email_configured() else f"""
+      <p class="field-hint">Aviso honesto: o envio automático de e-mail
+      ainda não está ligado. Se o link não chegar, fale com o suporte em
+      <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> que a gente
+      resolve sua senha com você.</p>"""
+    inner = f"""
+    {ok}{err}
     <form method="post" action="/forgot" class="card auth-card">
       <label>E-mail da conta<input name="email" type="email" required
-        autocomplete="email"></label>
+        autocomplete="username" value="{html.escape(email)}"></label>
       <button class="btn" type="submit">Enviar link de redefinição</button>
-      <p class="mut">Lembrou? <a href="/login">Entrar</a></p>
-    </form>""")
+      {notice}
+      <p class="auth-alt">Lembrou?
+        <a href="/login?email={quote_plus(email)}">Entrar</a></p>
+    </form>"""
+    return page("Recuperar senha", auth_shell(
+        "Esqueci minha senha",
+        "A gente te ajuda a voltar pra sua conta.", inner))
 
 
 @app.post("/forgot")
 def forgot(email: str = Form(...)):
-    """Mensagem neutra sempre: não revela se o e-mail tem conta."""
     email = email.strip().lower()
     with db.conn() as c:
         row = c.execute("SELECT id FROM users WHERE email=?",
                         (email,)).fetchone()
+        token = None
         if row:
             token = new_session_token()
             expires = (datetime.now(timezone.utc)
                        + timedelta(hours=RESET_TOKEN_TTL_HOURS)).isoformat()
-            # Um pedido novo invalida os anteriores ainda não usados.
             c.execute(
                 "UPDATE password_resets SET used_at=? "
                 "WHERE user_id=? AND used_at IS NULL",
@@ -860,28 +948,39 @@ def forgot(email: str = Form(...)):
                 " (token_hash, user_id, created_at, expires_at)"
                 " VALUES (?,?,?,?)",
                 (token_hash(token), row["id"], db.now_iso(), expires))
-        else:
-            token = ""
-    if token:
-        send_password_reset_email(email, token)
-    return RedirectResponse(
-        "/forgot?msg=" + quote_plus(
-            "Se este e-mail tiver conta, enviamos um link para redefinir "
-            "a senha. Confira sua caixa de entrada e o spam."),
-        status_code=303)
+    if not row:
+        return _redirect_error(
+            "/forgot",
+            "Não achamos conta com esse e-mail. Confira se digitou "
+            "certo ou crie sua conta grátis.",
+            email=email)
+    if send_password_reset_email(email, token):
+        return RedirectResponse(
+            "/forgot?email=" + quote_plus(email) + "&msg=" + quote_plus(
+                "Enviamos um link para redefinir sua senha. Confira sua "
+                "caixa de entrada e o spam."),
+            status_code=303)
+    return _redirect_error(
+        "/forgot",
+        "Sua conta existe, mas o envio de e-mail ainda não está ligado, "
+        f"então o link não saiu. Fale com o suporte em {SUPPORT_EMAIL} "
+        "que a gente resolve sua senha com você.",
+        email=email)
 
 
 @app.get("/reset", response_class=HTMLResponse)
 def reset_form(token: str = "", error: str = ""):
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
-    return page("Nova senha", f"""
-    <h1>Definir nova senha</h1>{err}
+    inner = f"""
+    {err}
     <form method="post" action="/reset" class="card auth-card">
       <input type="hidden" name="token" value="{html.escape(token)}">
       {password_field("new-password", minlength=True)}
       <button class="btn" type="submit">Salvar nova senha</button>
-      <p class="mut">Link vencido? <a href="/forgot">Pedir outro</a></p>
-    </form>""")
+      <p class="auth-alt">Link vencido? <a href="/forgot">Pedir outro</a></p>
+    </form>"""
+    return page("Nova senha", auth_shell(
+        "Definir nova senha", "Escolha uma senha só pro DropCruner.", inner))
 
 
 @app.post("/reset")
@@ -953,9 +1052,9 @@ DASH_STRINGS = {
         "store_key": "Chave de acesso da loja",
         "connect": "Conectar",
         "store_note": "Chave guardada com segurança, nunca exibida.",
-        "no_store": "Nenhuma loja conectada.",
+        "no_store": "Nenhuma loja conectada ainda. Conecte sua loja acima pra acompanhar tudo num lugar só.",
         "money_title": "Lucro e prejuízo",
-        "no_money": "Nenhuma venda registrada ainda.",
+        "no_money": "Nenhuma venda registrada ainda. Quando vender, lucro e prejuízo aparecem aqui.",
         "money_line": "Entrou <b>${net:.2f}</b> · Saiu <b>${costs:.2f}</b>"
                       " · Resultado <b>${profit:.2f}</b>"
                       " ({n} movimentações)",
@@ -988,6 +1087,28 @@ DASH_STRINGS = {
         "fill_order": "Complete os dados da entrega e confirme. O pedido "
             "só vai ao fornecedor quando você confirmar; o pagamento lá "
             "é um passo separado.",
+        "ideas_title": "1. Acha produto pra você",
+        "ideas_note": "Ideias prontas pra testar com 1 clique, ou "
+            "analise pelo nome no cartão ao lado.",
+        "idea_btn": "Analisar esta ideia",
+        "split_title": "3. Diz quanto investir em cada produto",
+        "split_note": "Informe quanto você tem pra investir e a gente "
+            "divide entre os produtos que você analisou, pela nota. "
+            "Produto pra descartar recebe zero.",
+        "split_total": "Quanto você tem pra investir no total?",
+        "split_btn": "Dividir meu orçamento",
+        "split_empty": "Analise pelo menos um produto acima pra ver a "
+            "divisão aqui.",
+        "split_none": "Nenhum produto analisado merece investimento "
+            "agora. Guarde seu orçamento e teste outra ideia.",
+        "alerts_title": "4. Vigia e avisa pra parar",
+        "alerts_note": "Registre venda e custo de cada produto. Se "
+            "der prejuízo, gastar sem vender ou parar de vender, a "
+            "gente avisa aqui.",
+        "no_alerts": "Nenhum aviso agora. Registre vendas e custos "
+            "nos produtos abaixo pra gente vigiar pra você.",
+        "record_sale": "Registrar venda", "record_cost": "Registrar custo",
+        "amount": "Valor", "record_btn": "Registrar",
     },
     "en": {
         "hello": "Hello", "plan": "Plan",
@@ -1023,9 +1144,9 @@ DASH_STRINGS = {
         "store_key": "Store access key",
         "connect": "Connect",
         "store_note": "Key stored safely, never shown.",
-        "no_store": "No store connected yet.",
+        "no_store": "No store connected yet. Connect your store above to track everything in one place.",
         "money_title": "Profit and loss",
-        "no_money": "No sales recorded yet.",
+        "no_money": "No sales recorded yet. When you sell, profit and loss show up here.",
         "money_line": "In <b>${net:.2f}</b> · Out <b>${costs:.2f}</b>"
                       " · Result <b>${profit:.2f}</b> ({n} movements)",
         "candidates": "Products you checked",
@@ -1058,12 +1179,34 @@ DASH_STRINGS = {
         "fill_order": "Fill in the delivery details and confirm. The "
             "order only goes to the supplier when you confirm; paying "
             "there is a separate step.",
+        "ideas_title": "1. Finds products for you",
+        "ideas_note": "Ready-made ideas to test in 1 click, or check "
+            "by name in the card beside this one.",
+        "idea_btn": "Check this idea",
+        "split_title": "3. Says how much to invest in each product",
+        "split_note": "Tell us how much you have to invest and we "
+            "split it across the products you checked, by score. "
+            "Products to skip get zero.",
+        "split_total": "How much do you have to invest in total?",
+        "split_btn": "Split my budget",
+        "split_empty": "Check at least one product above to see the "
+            "split here.",
+        "split_none": "No checked product deserves investment right "
+            "now. Keep your budget and test another idea.",
+        "alerts_title": "4. Watches and warns you to stop",
+        "alerts_note": "Record each product's sales and costs. If it "
+            "loses money, spends without selling, or stops selling, "
+            "we warn you here.",
+        "no_alerts": "No warnings right now. Record sales and costs "
+            "on the products below so we can watch for you.",
+        "record_sale": "Record a sale", "record_cost": "Record a cost",
+        "amount": "Amount", "record_btn": "Record",
     },
 }
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
-def dashboard(request: Request, msg: str = ""):
+def dashboard(request: Request, msg: str = "", budget_total: str = ""):
     user, redirect = require_user(request)
     if redirect:
         return redirect
@@ -1116,7 +1259,16 @@ def dashboard(request: Request, msg: str = ""):
         f"<td>{status_label(c['status'])}</td>"
         f"<td><form method='post' action='/orders/cj/draft'>"
         f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
-        f"<button class='btn btn2' type='submit'>{t['order_btn']}</button></form></td></tr>"
+        f"<button class='btn btn2' type='submit'>{t['order_btn']}</button></form>"
+        f"<details><summary>{t['record_sale']} / {t['record_cost']}</summary>"
+        f"<form method='post' action='/money/record'>"
+        f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
+        f"<label>{t['amount']}<input name='amount' type='number' "
+        f"step='0.01' min='0.01' required></label>"
+        f"<button class='btn btn2' name='kind' value='sale' "
+        f"type='submit'>{t['record_sale']}</button> "
+        f"<button class='btn btn2' name='kind' value='cost' "
+        f"type='submit'>{t['record_cost']}</button></form></details></td></tr>"
         for c in candidates
     ) or f"<tr><td colspan='5' class='mut'>{t['no_candidates']}</td></tr>"
 
@@ -1178,6 +1330,61 @@ def dashboard(request: Request, msg: str = ""):
         for o in orders
     ) or f"<tr><td colspan='5' class='mut'>{t['no_orders']}</td></tr>"
 
+    # Fluxo prático: ideias prontas (1), divisão do orçamento (3)
+    # e avisos a partir de venda/custo registrados (4). O passo 2
+    # (nota + veredito + motivo) fica na tabela de produtos.
+    from app.flow import build_alerts, split_budget
+    from app.simulator import EXAMPLES as _EXAMPLES
+    idea_rows = "".join(
+        f"<tr><td>{html.escape(ex['name_pt'] if lang == 'pt' else ex['name_en'])}</td>"
+        f"<td><form method='post' action='/candidates/example'>"
+        f"<input type='hidden' name='example' value='{key}'>"
+        f"<button class='btn btn2' type='submit'>{t['idea_btn']}</button>"
+        f"</form></td></tr>"
+        for key, ex in _EXAMPLES.items())
+    try:
+        split_total = float(budget_total) if str(budget_total).strip() \
+            else 300.0
+    except ValueError:
+        split_total = 300.0
+    split_rows_data = split_budget(candidates, split_total)
+    if not candidates:
+        split_html = f"<p class='mut'>{t['split_empty']}</p>"
+    elif not any(r["amount"] > 0 for r in split_rows_data):
+        split_html = f"<p class='mut'>{t['split_none']}</p>"
+    else:
+        split_html = "<table>" + "".join(
+            f"<tr><td>{html.escape(r['name'])}</td>"
+            f"<td>{r['score']:.1f}</td>"
+            f"<td><span class='badge'>"
+            f"{html.escape(t['verdicts'].get(r['tier'], r['tier']))}"
+            f"</span></td><td><b>${r['amount']:.2f}</b></td></tr>"
+            for r in split_rows_data) + "</table>"
+    with db.conn() as c:
+        movements = [dict(r) for r in c.execute(
+            "SELECT candidate_id, amount, created_at FROM "
+            "money_movements WHERE user_id=? AND candidate_id IS NOT NULL",
+            (user["id"],))]
+    alerts = build_alerts(candidates, movements, lang=lang)
+    alerts_html = "".join(
+        f"<p class='err'>{html.escape(a['message'])}</p>"
+        for a in alerts) or f"<p class='mut'>{t['no_alerts']}</p>"
+    flow_html = f"""
+    <div class="grid" style="margin-top:20px">
+      <div class="card"><h3>{t['ideas_title']}</h3>
+      <p class="mut">{t['ideas_note']}</p><table>{idea_rows}</table></div>
+      <div class="card"><h3>{t['split_title']}</h3>
+      <p class="mut">{t['split_note']}</p>
+      <form method="get" action="/dashboard">
+        <label>{t['split_total']}<input name="budget_total" type="number"
+        step="0.01" min="0" value="{split_total:.0f}"></label>
+        <button class="btn" type="submit">{t['split_btn']}</button>
+      </form>{split_html}</div>
+      <div class="card"><h3>{t['alerts_title']}</h3>
+      <p class="mut">{t['alerts_note']}</p>{alerts_html}</div>
+    </div>
+    """
+
     notice = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
     admin_link = ' · <a href="/admin">Admin</a>' if user.get("is_admin") else ""
     cycle = t["cycles"].get(plan["agent_cycles"], plan["agent_cycles"])
@@ -1225,6 +1432,8 @@ def dashboard(request: Request, msg: str = ""):
 
       <div class="card"><h3>{t['money_title']}</h3>{money_html}</div>
     </div>
+
+    {flow_html}
 
     <h2>{t['candidates']}</h2>
     <div class="card"><table><tr><th>{t['col_product']}</th><th>{t['col_score']}</th><th>{t['col_verdict']}</th><th>{t['col_status']}</th><th></th></tr>
@@ -1422,6 +1631,93 @@ def analyze(request: Request, name: str = Form(...),
         msg += f" {note}"
     return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
                             status_code=303)
+
+
+@app.post("/candidates/example")
+def analyze_example(request: Request, example: str = Form("")):
+    """Passo 1 prático: ideia pronta vira produto analisado com
+    nota, veredito e motivo (passo 2), respeitando quota do plano."""
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    plan = plan_of(user)
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    t = DASH_STRINGS[lang]
+    from app.simulator import EXAMPLES, run_simulation
+    ex = EXAMPLES.get(example)
+    if not ex:
+        return RedirectResponse("/dashboard", status_code=303)
+    if db.usage_count(user["id"], "pas_analysis") >= \
+            plan["pas_analyses_month"]:
+        return RedirectResponse(
+            "/dashboard?msg=Quota+de+analises+do+plano+atingida.",
+            status_code=303)
+    with db.conn() as c:
+        count = c.execute(
+            "SELECT COUNT(*) AS n FROM candidates WHERE user_id=? "
+            "AND status='candidate'", (user["id"],)).fetchone()["n"]
+    if count >= plan["active_products"]:
+        return RedirectResponse(
+            "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
+            status_code=303)
+    name = ex["name_pt"] if lang == "pt" else ex["name_en"]
+    result = run_simulation({**ex, "name": name}, lang=lang)
+    import json as _json
+    with db.conn() as c:
+        c.execute(
+            "INSERT INTO candidates (user_id, name, keyword, cost, price,"
+            " pas_score, tier, score_source, suggested_investment,"
+            " decision_reason, decision_risks, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["id"], name, name, ex["cost"], ex["price"],
+             result["score"], result["tier"], result["source"],
+             result["suggested"], result["reason"],
+             _json.dumps(result["risks"], ensure_ascii=False),
+             db.now_iso()))
+    db.record_usage(user["id"], "pas_analysis")
+    msg = (f"{name}: {result['score']:.1f} — "
+           f"{t['verdicts'].get(result['tier'], result['tier'])}. "
+           f"{result['reason']}")
+    return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
+                            status_code=303)
+
+
+@app.post("/money/record")
+def record_money(request: Request, candidate_id: int = Form(...),
+                 kind: str = Form(...), amount: str = Form(...)):
+    """Passo 4 prático: lojista registra venda ou custo do produto;
+    o aviso de parar sai dessas movimentações (app/flow.py)."""
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    try:
+        value = abs(float(amount))
+    except ValueError:
+        value = 0.0
+    if kind not in ("sale", "cost") or value <= 0:
+        return RedirectResponse("/dashboard", status_code=303)
+    with db.conn() as c:
+        cand = c.execute(
+            "SELECT id, name FROM candidates WHERE id=? AND user_id=?",
+            (candidate_id, user["id"])).fetchone()
+        if not cand:
+            return RedirectResponse("/dashboard", status_code=303)
+        import uuid as _uuid
+        c.execute(
+            "INSERT INTO money_movements (user_id, candidate_id, kind,"
+            " amount, description, external_ref, created_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (user["id"], candidate_id, kind,
+             value if kind == "sale" else -value,
+             cand["name"], f"manual-{_uuid.uuid4().hex}",
+             db.now_iso()))
+    label = ("Venda registrada" if kind == "sale" else "Custo registrado") \
+        if lang == "pt" else \
+        ("Sale recorded" if kind == "sale" else "Cost recorded")
+    return RedirectResponse(
+        "/dashboard?msg=" + quote_plus(f"{label}: ${value:.2f}."),
+        status_code=303)
 
 
 @app.post("/stores/connect")

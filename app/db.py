@@ -195,6 +195,12 @@ def init_db():
         for name, ddl in cand_extra.items():
             if name not in cand_cols:
                 c.execute(f"ALTER TABLE candidates ADD COLUMN {name} {ddl}")
+        # Venda/custo ligado ao produto (passo 4: vigia e avisa).
+        mv_cols = {r[1] for r in c.execute(
+            "PRAGMA table_info(money_movements)")}
+        if "candidate_id" not in mv_cols:
+            c.execute("ALTER TABLE money_movements ADD COLUMN "
+                      "candidate_id INTEGER REFERENCES candidates(id)")
 
 
 def current_period() -> str:
