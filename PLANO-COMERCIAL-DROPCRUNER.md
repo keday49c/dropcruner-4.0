@@ -135,15 +135,29 @@ Bugs da auditoria corrigidos e testados (seção 2). Publicar no GitHub.
 - **Suporte virar gargalo:** onboarding guiado, FAQ, status page e respostas
   automáticas só onde forem verdadeiras.
 
-## 8. Decisões do David (para destravar a Fase 1)
+## 8. Decisões do David (24/12/2026 à noite — APROVADAS)
 
-1. **Nome/domínio comercial** — manter DropCruner? Domínio próprio
-   (ex.: dropcruner.com / .ai) ou subdomínio lamayoai.com no beta?
-2. **Mercado de estreia** — Brasil primeiro (PT/R$) ou global desde o beta (EN/US$)?
-3. **Fornecedor inicial** — CJ Dropshipping (recomendado: sem mensalidade) ou outro?
-4. **Cérebro de IA** — OpenAI, Azure GPT (mesma conta da Astra) ou modelo local
-   da VM para tarefas baratas? Afeta custo por cliente.
-5. **Preços da tabela acima** — aprovar ou ajustar antes de montar billing.
+1. **Preços aprovados** exatamente como a tabela da seção 4.
+2. **Mercado nacional + internacional global** desde o início (PT/R$ e EN/US$).
+3. **Fornecedor inicial: CJ Dropshipping.**
+4. **Cérebro de IA: Azure** (mesma família da Pandora Astra — GPT-6.3/Grok na
+   conta Azure dele, com quota/ledger próprios do DropCruner; nenhuma chave da
+   Gaia copiada).
+5. **Domínio:** dos 9 domínios na AWS dele, em uso estão lamayoai.com (Gaia/
+   Astra/Mautic) e shezeni.com (Shezeni). Livres: autobitcruner.net,
+   chainguard-intelligence.com, profe-educacao.com, shezeni.ai, shezeni.bot,
+   shezeni.net, trinkinfo.com — nenhum combina com dropshipping. Decisão:
+   beta em **dropcruner.lamayoai.com** (subdomínio da zona existente, custo
+   ~R$ 0, padrão astra.lamayoai.com) e registro de domínio próprio
+   (dropcruner.com/.ai, disponibilidade a confirmar no registrador) antes do
+   lançamento público/Shopify App Store.
+6. **Onde montar: VM Azure vm-a10-david**, em pasta própria `F:\\DropCruner`,
+   separada de Gaia, Shezeni e Pandora Astra — mesmo padrão que funcionou na
+   Astra: já está ligada 24h, tem CPU/RAM/GPU de sobra, o cérebro Azure fica
+   na mesma nuvem e o custo marginal do beta é ~zero. Código-fonte primeiro
+   no GitHub, deploy depois, backup no F:. Risco conhecido: cartão Azure
+   recusado com troca decidida até 31/12 — se a VM cair, o backup no F: e o
+   repositório permitem remontar em qualquer máquina.
 
 ## 9. Próximo passo imediato
 
