@@ -10,8 +10,13 @@ Sem promessa de lucro em nenhuma tela: automação, análise e gestão de risco.
 """
 
 import html
+import logging
 import os
+import smtplib
+import sqlite3
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from urllib.parse import quote_plus
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -26,7 +31,11 @@ from app.security import (
 app = FastAPI(title="DropCruner", version="5.0.0-beta")
 db.init_db()
 
+log = logging.getLogger("dropcruner.app")
+
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "usaesuporte@gmail.com")
+MIN_PASSWORD_LEN = 8
+RESET_TOKEN_TTL_HOURS = 1
 
 
 # ---------------------------------------------------------------- utils
@@ -77,15 +86,30 @@ def page(title: str, body: str, lang: str = "pt") -> HTMLResponse:
 :root{{--bg:#0b0f1a;--card:#141b2e;--line:#24304d;--txt:#eef2ff;--mut:#9fb0d0;--acc:#7c5cff;--acc2:#00d4a6}}
 *{{box-sizing:border-box}}body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}}
 .wrap{{max-width:1080px;margin:0 auto;padding:24px 18px 64px}}
-nav{{display:flex;justify-content:space-between;align-items:center;padding:14px 0}}
+nav{{display:flex;flex-wrap:wrap;gap:10px 16px;justify-content:space-between;align-items:center;padding:14px 0}}
+.nav-links{{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}}
+.nav-links a{{display:inline-flex;align-items:center;min-height:44px}}
 .logo{{font-weight:800;font-size:22px;letter-spacing:.3px}}.logo span{{color:var(--acc2)}}
 a{{color:var(--acc2);text-decoration:none}}a:hover{{text-decoration:underline}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}}
+.auth-card{{max-width:460px;width:100%}}
 .price{{font-size:34px;font-weight:800}}.mut{{color:var(--mut)}}
-.btn{{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}}
+.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:44px;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}}
 .btn2{{background:transparent;border:1px solid var(--line);color:var(--txt)}}
-input,select{{width:100%;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1526;color:var(--txt);margin:6px 0 14px}}
+input,select{{width:100%;min-height:44px;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1526;color:var(--txt);margin:6px 0 14px}}
+.pw-wrap{{position:relative;display:block}}
+.pw-wrap input{{padding-right:96px}}
+.pw-toggle{{position:absolute;right:6px;top:12px;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--mut);cursor:pointer;font-size:13px}}
+@media (max-width:640px){{
+.wrap{{padding:16px 14px 48px}}
+nav{{flex-direction:column;align-items:flex-start}}
+.nav-links{{width:100%}}
+.nav-links .btn{{flex:1}}
+.auth-card{{max-width:none}}
+.hero{{padding:28px 0 20px}}
+table{{display:block;overflow-x:auto}}
+}}
 table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px solid var(--line);text-align:left}}
 .badge{{display:inline-block;padding:2px 10px;border-radius:999px;background:#1d2a47;font-size:12px}}
 .hero{{padding:48px 0 28px}}.hero h1{{font-size:clamp(30px,5vw,52px);line-height:1.08;margin:0 0 14px}}
@@ -94,10 +118,21 @@ table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px
 footer{{border-top:1px solid var(--line);margin-top:48px;padding-top:18px;color:var(--mut);font-size:14px}}
 </style></head><body><div class="wrap">
 <nav><div class="logo">Drop<span>Cruner</span></div>
-<div><a href="/?lang=pt">PT</a> · <a href="/?lang=en">EN</a> &nbsp;
-<a href="/pricing">Planos</a> &nbsp; <a href="/login">Entrar</a> &nbsp;
+<div class="nav-links"><a href="/?lang=pt">PT</a><a href="/?lang=en">EN</a>
+<a href="/pricing">Planos</a><a href="/login">Entrar</a>
 <a class="btn" href="/signup">Começar grátis</a></div></nav>
 {body}
+<script>
+document.querySelectorAll('.pw-toggle').forEach(function(b){{
+  b.addEventListener('click',function(){{
+    var i=b.parentElement.querySelector('input');
+    var show=i.type==='password';
+    i.type=show?'text':'password';
+    b.textContent=show?'Ocultar':'Mostrar';
+    b.setAttribute('aria-label',show?'Ocultar senha':'Mostrar senha');
+  }});
+}});
+</script>
 <footer>DropCruner — automação, análise quantitativa e gestão de risco para
 dropshipping. Sem promessa de lucro: resultado depende de produto, tráfego e
 operação. Suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> ·
@@ -192,15 +227,71 @@ def privacy():
 
 
 # ---------------------------------------------------------------- conta
+def password_field(autocomplete: str, minlength: bool = False) -> str:
+    ml = f' minlength="{MIN_PASSWORD_LEN}"' if minlength else ""
+    hint = (f'<span class="mut" style="font-size:13px">Mínimo de '
+            f'{MIN_PASSWORD_LEN} caracteres.</span>') if minlength else ""
+    return (f'<label>Senha<span class="pw-wrap">'
+            f'<input name="password" type="password" required{ml} '
+            f'autocomplete="{autocomplete}">'
+            f'<button type="button" class="pw-toggle" '
+            f'aria-label="Mostrar senha">Mostrar</button></span>{hint}</label>')
+
+
+def _redirect_error(path: str, message: str) -> RedirectResponse:
+    return RedirectResponse(f"{path}?error={quote_plus(message)}",
+                            status_code=303)
+
+
+def send_password_reset_email(email: str, token: str) -> bool:
+    """Envia o link de redefinição SOMENTE se houver SMTP no ambiente.
+
+    Variáveis: DROPCRUNER_SMTP_HOST, DROPCRUNER_SMTP_PORT (587),
+    DROPCRUNER_SMTP_USER, DROPCRUNER_SMTP_PASSWORD, DROPCRUNER_SMTP_FROM,
+    DROPCRUNER_BASE_URL. Sem SMTP, retorna False e o token fica registrado
+    (hash) no banco para o suporte — nunca inventamos credencial nem
+    registramos o token em claro em log.
+    """
+    host = os.getenv("DROPCRUNER_SMTP_HOST", "")
+    if not host:
+        log.warning("reset de senha solicitado sem SMTP configurado; "
+                    "token registrado no banco para suporte")
+        return False
+    base = os.getenv("DROPCRUNER_BASE_URL",
+                     "https://dropcruner.lamayoai.com").rstrip("/")
+    msg = EmailMessage()
+    msg["Subject"] = "DropCruner — redefinir sua senha"
+    msg["From"] = os.getenv("DROPCRUNER_SMTP_FROM", SUPPORT_EMAIL)
+    msg["To"] = email
+    msg.set_content(
+        "Você pediu para redefinir sua senha do DropCruner.\n\n"
+        f"Abra este link em até {RESET_TOKEN_TTL_HOURS} hora:\n"
+        f"{base}/reset?token={token}\n\n"
+        "Se não foi você, ignore este e-mail; sua senha continua a mesma.\n"
+    )
+    try:
+        port = int(os.getenv("DROPCRUNER_SMTP_PORT", "587"))
+        with smtplib.SMTP(host, port, timeout=15) as smtp:
+            smtp.starttls()
+            user = os.getenv("DROPCRUNER_SMTP_USER", "")
+            if user:
+                smtp.login(user, os.getenv("DROPCRUNER_SMTP_PASSWORD", ""))
+            smtp.send_message(msg)
+        return True
+    except Exception:
+        log.exception("falha ao enviar e-mail de reset de senha")
+        return False
+
+
 @app.get("/signup", response_class=HTMLResponse)
 def signup_form(plan: str = "free", lang: str = "pt", error: str = ""):
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
     return page("Criar conta", f"""
     <h1>Criar conta grátis</h1>{err}
-    <form method="post" action="/signup" class="card" style="max-width:460px">
+    <form method="post" action="/signup" class="card auth-card">
       <label>Nome<input name="name" autocomplete="name"></label>
       <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
-      <label>Senha<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+      {password_field("new-password", minlength=True)}
       <input type="hidden" name="plan" value="{html.escape(plan)}">
       <input type="hidden" name="lang" value="{html.escape(lang)}">
       <button class="btn" type="submit">Criar conta</button>
@@ -213,6 +304,13 @@ def signup(name: str = Form(""), email: str = Form(...),
            password: str = Form(...), plan: str = Form("free"),
            lang: str = Form("pt")):
     email = email.strip().lower()
+    if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+        return _redirect_error(
+            "/signup", "Informe um e-mail válido para criar a conta.")
+    if len(password) < MIN_PASSWORD_LEN:
+        return _redirect_error(
+            "/signup",
+            f"A senha precisa ter pelo menos {MIN_PASSWORD_LEN} caracteres.")
     admin_email = os.getenv("DROPCRUNER_ADMIN_EMAIL", "").strip().lower()
     is_admin = 1 if admin_email and email == admin_email else 0
     # Conta nasce Free; plano pago só ativa após pagamento confirmado.
@@ -225,10 +323,18 @@ def signup(name: str = Form(""), email: str = Form(...),
                  is_admin, lang if lang in ("pt", "en") else "pt", db.now_iso()),
             )
             user_id = cur.lastrowid
+    except sqlite3.IntegrityError:
+        # Só duplicidade de e-mail cai aqui; nunca mascarar outro erro.
+        return _redirect_error(
+            "/signup",
+            "Este e-mail já tem conta no DropCruner. "
+            "Entre com sua senha ou use “Esqueci minha senha”.")
     except Exception:
-        return RedirectResponse(
-            "/signup?error=E-mail+ja+cadastrado.+Entre+na+sua+conta.",
-            status_code=303)
+        log.exception("erro interno no cadastro")
+        return _redirect_error(
+            "/signup",
+            "Erro temporário ao criar sua conta. Tente de novo em "
+            "instantes; se persistir, fale com o suporte.")
     resp = start_session(user_id)
     if plan in PLANS and plan != "free":
         resp.headers["location"] = f"/billing/checkout?plan={plan}"
@@ -236,14 +342,16 @@ def signup(name: str = Form(""), email: str = Form(...),
 
 
 @app.get("/login", response_class=HTMLResponse)
-def login_form(error: str = ""):
+def login_form(error: str = "", msg: str = ""):
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+    ok = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
     return page("Entrar", f"""
-    <h1>Entrar</h1>{err}
-    <form method="post" action="/login" class="card" style="max-width:460px">
+    <h1>Entrar</h1>{err}{ok}
+    <form method="post" action="/login" class="card auth-card">
       <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
-      <label>Senha<input name="password" type="password" required autocomplete="current-password"></label>
+      {password_field("current-password")}
       <button class="btn" type="submit">Entrar</button>
+      <p class="mut"><a href="/forgot">Esqueci minha senha</a></p>
       <p class="mut">Sem conta? <a href="/signup">Começar grátis</a></p>
     </form>""")
 
@@ -254,12 +362,12 @@ def login(email: str = Form(...), password: str = Form(...)):
         row = c.execute("SELECT * FROM users WHERE email=?",
                         (email.strip().lower(),)).fetchone()
     if not row or not verify_password(password, row["password_hash"]):
-        return RedirectResponse("/login?error=E-mail+ou+senha+invalidos.",
-                                status_code=303)
+        return _redirect_error(
+            "/login", "E-mail ou senha inválidos. Confira e tente de novo.")
     return start_session(row["id"])
 
 
-@app.post("/logout")
+@app.api_route("/logout", methods=["GET", "POST"])
 def logout(request: Request):
     token = request.cookies.get("dc_session", "")
     with db.conn() as c:
@@ -267,6 +375,95 @@ def logout(request: Request):
     resp = RedirectResponse("/", status_code=303)
     resp.delete_cookie("dc_session")
     return resp
+
+
+@app.get("/forgot", response_class=HTMLResponse)
+def forgot_form(msg: str = ""):
+    ok = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
+    return page("Recuperar senha", f"""
+    <h1>Esqueci minha senha</h1>{ok}
+    <form method="post" action="/forgot" class="card auth-card">
+      <label>E-mail da conta<input name="email" type="email" required
+        autocomplete="email"></label>
+      <button class="btn" type="submit">Enviar link de redefinição</button>
+      <p class="mut">Lembrou? <a href="/login">Entrar</a></p>
+    </form>""")
+
+
+@app.post("/forgot")
+def forgot(email: str = Form(...)):
+    """Mensagem neutra sempre: não revela se o e-mail tem conta."""
+    email = email.strip().lower()
+    with db.conn() as c:
+        row = c.execute("SELECT id FROM users WHERE email=?",
+                        (email,)).fetchone()
+        if row:
+            token = new_session_token()
+            expires = (datetime.now(timezone.utc)
+                       + timedelta(hours=RESET_TOKEN_TTL_HOURS)).isoformat()
+            # Um pedido novo invalida os anteriores ainda não usados.
+            c.execute(
+                "UPDATE password_resets SET used_at=? "
+                "WHERE user_id=? AND used_at IS NULL",
+                (db.now_iso(), row["id"]))
+            c.execute(
+                "INSERT INTO password_resets"
+                " (token_hash, user_id, created_at, expires_at)"
+                " VALUES (?,?,?,?)",
+                (token_hash(token), row["id"], db.now_iso(), expires))
+        else:
+            token = ""
+    if token:
+        send_password_reset_email(email, token)
+    return RedirectResponse(
+        "/forgot?msg=" + quote_plus(
+            "Se este e-mail tiver conta, enviamos um link para redefinir "
+            "a senha. Confira sua caixa de entrada e o spam."),
+        status_code=303)
+
+
+@app.get("/reset", response_class=HTMLResponse)
+def reset_form(token: str = "", error: str = ""):
+    err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+    return page("Nova senha", f"""
+    <h1>Definir nova senha</h1>{err}
+    <form method="post" action="/reset" class="card auth-card">
+      <input type="hidden" name="token" value="{html.escape(token)}">
+      {password_field("new-password", minlength=True)}
+      <button class="btn" type="submit">Salvar nova senha</button>
+      <p class="mut">Link vencido? <a href="/forgot">Pedir outro</a></p>
+    </form>""")
+
+
+@app.post("/reset")
+def reset(token: str = Form(...), password: str = Form(...)):
+    if len(password) < MIN_PASSWORD_LEN:
+        return RedirectResponse(
+            f"/reset?token={quote_plus(token)}&error=" + quote_plus(
+                f"A senha precisa ter pelo menos {MIN_PASSWORD_LEN} "
+                "caracteres."),
+            status_code=303)
+    with db.conn() as c:
+        row = c.execute(
+            "SELECT user_id FROM password_resets WHERE token_hash=? "
+            "AND used_at IS NULL AND expires_at>?",
+            (token_hash(token), db.now_iso())).fetchone()
+        if not row:
+            return RedirectResponse(
+                "/reset?error=" + quote_plus(
+                    "Link inválido ou vencido. Peça um novo em "
+                    "“Esqueci minha senha”."),
+                status_code=303)
+        c.execute("UPDATE users SET password_hash=? WHERE id=?",
+                  (hash_password(password), row["user_id"]))
+        c.execute("UPDATE password_resets SET used_at=? WHERE token_hash=?",
+                  (db.now_iso(), token_hash(token)))
+        # Trocar a senha derruba sessões antigas.
+        c.execute("DELETE FROM sessions WHERE user_id=?", (row["user_id"],))
+    return RedirectResponse(
+        "/login?msg=" + quote_plus(
+            "Senha redefinida. Entre com a nova senha."),
+        status_code=303)
 
 
 # ---------------------------------------------------------------- dashboard

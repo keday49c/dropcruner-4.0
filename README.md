@@ -195,3 +195,18 @@ python tests/test_bugfixes.py
 Produção exige `DROPCRUNER_SECRET`, `DROPCRUNER_ENCRYPTION_KEY` (Fernet),
 `DROPCRUNER_ADMIN_EMAIL`, `DROPCRUNER_BILLING_WEBHOOK_SECRET`,
 `DROPCRUNER_SECURE_COOKIE=1` atrás de HTTPS e os links `CHECKOUT_*`.
+
+Conta: cadastro distingue e-mail já cadastrado de erro temporário, senha
+mínima de 8 caracteres validada no servidor, logout por GET e POST, e
+recuperação de senha em `/forgot` + `/reset` (token de 1 hora guardado
+como hash, uso único, troca derruba sessões antigas). O e-mail de
+redefinição só sai com SMTP configurado por ambiente
+(`DROPCRUNER_SMTP_HOST/PORT/USER/PASSWORD/FROM` + `DROPCRUNER_BASE_URL`);
+sem SMTP o token fica registrado no banco e a tela responde de forma
+neutra. Testes: `python tests/test_auth.py`.
+
+Pendência preparada, sem credencial inventada: login com Google exige um
+OAuth Client ID/Secret próprio do DropCruner criado pelo dono no Google
+Cloud (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, redirect
+`https://dropcruner.lamayoai.com/auth/google/callback`). Até lá, o botão
+não é exibido — nada de recurso anunciado sem funcionar.
