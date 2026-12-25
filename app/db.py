@@ -133,6 +133,19 @@ def init_db():
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS brain_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                deployment TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'ok',
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                total_tokens INTEGER,
+                estimated_cost REAL,
+                currency TEXT NOT NULL DEFAULT 'USD',
+                period TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS money_movements (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL REFERENCES users(id),
@@ -170,6 +183,18 @@ def init_db():
         for name, ddl in extra.items():
             if name not in cols:
                 c.execute(f"ALTER TABLE purchase_orders ADD COLUMN {name} {ddl}")
+        # Colunas aditivas da decisão GPT-6.3 (fonte da nota honesta:
+        # 'formula' x 'gpt63', investimento sugerido, motivo, riscos).
+        cand_cols = {r[1] for r in c.execute("PRAGMA table_info(candidates)")}
+        cand_extra = {
+            "score_source": "TEXT NOT NULL DEFAULT 'formula'",
+            "suggested_investment": "REAL",
+            "decision_reason": "TEXT DEFAULT ''",
+            "decision_risks": "TEXT DEFAULT ''",
+        }
+        for name, ddl in cand_extra.items():
+            if name not in cand_cols:
+                c.execute(f"ALTER TABLE candidates ADD COLUMN {name} {ddl}")
 
 
 def current_period() -> str:
@@ -192,4 +217,26 @@ def record_usage(user_id: int, kind: str, quantity: int = 1):
             "INSERT INTO usage_ledger (user_id, kind, quantity, period, created_at)"
             " VALUES (?,?,?,?,?)",
             (user_id, kind, quantity, current_period(), now_iso()),
+        )
+
+
+def record_brain_call(user_id: int, deployment: str, status: str,
+                      usage: dict | None = None,
+                      estimated_cost: float | None = None,
+                      currency: str = "USD"):
+    """Ledger do cérebro GPT-6.3: 1 chamada = 1 de quota do plano
+    (usage_ledger kind='brain_call') + detalhe de tokens/custo
+    estimado quando a API devolve usage. Sem preço configurado,
+    estimated_cost fica NULL — custo nunca é inventado."""
+    usage = usage or {}
+    record_usage(user_id, "brain_call")
+    with conn() as c:
+        c.execute(
+            "INSERT INTO brain_ledger (user_id, deployment, status,"
+            " input_tokens, output_tokens, total_tokens,"
+            " estimated_cost, currency, period, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (user_id, deployment, status, usage.get("input_tokens"),
+             usage.get("output_tokens"), usage.get("total_tokens"),
+             estimated_cost, currency, current_period(), now_iso()),
         )

@@ -254,3 +254,27 @@ Para ligar: conta CJ do dono, Apps > Install App > API, depois
 My CJ > Authorization > API > Add API (tipo API Key), gravar a chave só
 no ambiente do servidor (`DROPCRUNER_CJ_API_KEY`, e
 `DROPCRUNER_CJ_EMAIL` se a conta exigir) e reiniciar o app.
+
+Cérebro de decisão GPT-6.3: a análise de produto calcula primeiro a
+nota da fórmula (base determinística) e, com credencial própria no
+ambiente, o GPT-6.3 na Azure OpenAI recomenda por cima — nota 0-100,
+veredito (testa/aposta/descarta), investimento sugerido com teto rígido
+do orçamento que o lojista informou, motivo simples e riscos, em JSON
+validado com rigor (`app/brain.py`, Responses API v1:
+`POST {endpoint}/openai/v1/responses`, header `api-key`, `model` =
+deployment, saída estruturada json_schema). Resposta fora do padrão,
+erro de API, quota estourada ou ausência de credencial caem para a
+fórmula sem quebrar a tela, e a fonte da nota é indicada com
+honestidade ("análise GPT-6.3" x "nota calculada"). A IA só recomenda:
+dinheiro, pedido e pagamento continuam código determinístico e o
+lojista aprova. Quota de chamadas ao cérebro por plano no mês (Free
+20, Starter 200, Pro 1000, Studio 5000 — mesma qualidade, muda a
+quantidade), backend + ledger (`brain_ledger` com tokens e custo
+estimado só se houver preço configurado; custo nunca inventado).
+Variáveis (só nomes): `DROPCRUNER_AZURE_OPENAI_ENDPOINT`,
+`DROPCRUNER_AZURE_OPENAI_API_KEY`,
+`DROPCRUNER_AZURE_OPENAI_DEPLOYMENT` (padrão `gpt-6.3`),
+`DROPCRUNER_AZURE_OPENAI_API_VERSION` (opcional),
+`DROPCRUNER_BRAIN_COST_PER_1K_TOKENS`/`DROPCRUNER_BRAIN_COST_CURRENCY`
+(opcionais). Nunca copiar chave de Gaia/Astra/Shezeni. Testes com API
+mockada, sem rede/gasto: `python tests/test_brain.py`.

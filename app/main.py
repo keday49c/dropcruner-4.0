@@ -574,6 +574,11 @@ DASH_STRINGS = {
         "cost": "Custo no fornecedor", "price": "Preço de venda",
         "crowded": "Quanta gente já vende isso (0 a 100)",
         "shipping": "Prazo de entrega (dias)",
+        "budget": "Quanto você pode investir nesse produto, no máximo",
+        "brain_month": "Análises GPT-6.3 no mês",
+        "source_gpt63": "análise GPT-6.3",
+        "source_formula": "nota calculada",
+        "suggested": "Investimento sugerido",
         "analyze_btn": "Ver a nota do produto",
         "store_title": "Conectar loja Shopify",
         "store_domain": "Endereço da loja",
@@ -627,6 +632,11 @@ DASH_STRINGS = {
         "cost": "Supplier cost", "price": "Selling price",
         "crowded": "How many already sell this (0 to 100)",
         "shipping": "Delivery time (days)",
+        "budget": "Most you can invest in this product",
+        "brain_month": "GPT-6.3 checks this month",
+        "source_gpt63": "GPT-6.3 analysis",
+        "source_formula": "calculated score",
+        "suggested": "Suggested investment",
         "analyze_btn": "See the product score",
         "store_title": "Connect your Shopify store",
         "store_domain": "Store address",
@@ -681,6 +691,7 @@ def dashboard(request: Request, msg: str = ""):
     t = DASH_STRINGS[lang]
     plan = plan_of(user)
     used = db.usage_count(user["id"], "pas_analysis")
+    brain_used = db.usage_count(user["id"], "brain_call")
     with db.conn() as c:
         candidates = [dict(r) for r in c.execute(
             "SELECT * FROM candidates WHERE user_id=? ORDER BY pas_score DESC, id DESC LIMIT 50",
@@ -707,8 +718,20 @@ def dashboard(request: Request, msg: str = ""):
     def status_label(s):
         return html.escape(t["statuses"].get(s, s or "-"))
 
+    def cand_detail(c):
+        source = t["source_gpt63"] if c.get("score_source") == "gpt63" \
+            else t["source_formula"]
+        bits = [f"<span class='mut'>{html.escape(source)}</span>"]
+        if c.get("suggested_investment") is not None:
+            bits.append(f"{t['suggested']}: "
+                        f"${c['suggested_investment']:.2f}")
+        if c.get("decision_reason"):
+            bits.append(html.escape(c["decision_reason"]))
+        return "<br>".join(bits)
+
     cand_rows = "".join(
-        f"<tr><td>{html.escape(c['name'])}</td><td>{c['pas_score'] or 0:.1f}</td>"
+        f"<tr><td>{html.escape(c['name'])}<br>{cand_detail(c)}</td>"
+        f"<td>{c['pas_score'] or 0:.1f}</td>"
         f"<td><span class='badge'>{html.escape(t['verdicts'].get(c['tier'], c['tier'] or '-'))}</span></td>"
         f"<td>{status_label(c['status'])}</td>"
         f"<td><form method='post' action='/orders/cj/draft'>"
@@ -782,6 +805,7 @@ def dashboard(request: Request, msg: str = ""):
     <h1>{t['hello']}, {html.escape(user.get('name') or user['email'])}</h1>{notice}
     <p>{t['plan']} <span class="badge">{plan['name']}</span> ·
     {t['checks_month']}: <b>{used}/{plan['pas_analyses_month']}</b> ·
+    {t['brain_month']}: <b>{brain_used}/{plan['brain_calls_month']}</b> ·
     {t['auto_checks']}: <b>{cycle}</b> ·
     <a href="/pricing?lang={lang}">{t['change_plan']}</a>{admin_link}</p>
     <form method="post" action="/logout"><button class="btn btn2">{t['logout']}</button></form>
@@ -796,6 +820,7 @@ def dashboard(request: Request, msg: str = ""):
         <label>{t['price']}<input name="price" type="number" step="0.01" value="89.90"></label>
         <label>{t['crowded']}<input name="saturation" type="number" value="40"></label>
         <label>{t['shipping']}<input name="shipping_days" type="number" value="10"></label>
+        <label>{t['budget']}<input name="budget" type="number" step="0.01" min="0" value="100"></label>
         <button class="btn" type="submit">{t['analyze_btn']}</button>
       </form></div>
 
@@ -827,17 +852,29 @@ def dashboard(request: Request, msg: str = ""):
 def analyze(request: Request, name: str = Form(...),
             search_volume: float = Form(0), trend_velocity: float = Form(0),
             cost: float = Form(0), price: float = Form(0),
-            saturation: float = Form(50), shipping_days: int = Form(10)):
+            saturation: float = Form(50), shipping_days: int = Form(10),
+            budget: float = Form(0)):
     user, redirect = require_user(request)
     if redirect:
         return redirect
     plan = plan_of(user)
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    t = DASH_STRINGS[lang]
     used = db.usage_count(user["id"], "pas_analysis")
     if used >= plan["pas_analyses_month"]:
         return RedirectResponse(
             "/dashboard?msg=Quota+de+analises+do+plano+atingida.+Faca+upgrade+para+continuar.",
             status_code=303)
+    with db.conn() as c:
+        count = c.execute(
+            "SELECT COUNT(*) AS n FROM candidates WHERE user_id=? AND status='candidate'",
+            (user["id"],)).fetchone()["n"]
+    if count >= plan["active_products"]:
+        return RedirectResponse(
+            "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
+            status_code=303)
 
+    # Base determinística: a fórmula sempre calcula primeiro.
     from core.alpha_engine import (
         AlphaEngine, LogisticsMetrics, ProductCandidate,
         SaturationMetrics, TrendData,
@@ -861,29 +898,91 @@ def analyze(request: Request, name: str = Form(...),
             supplier_reliability_score=85, return_rate_estimate=3,
         ),
     )
+    score, tier = result.pas_score, result.tier.value
+    source, suggested, reason, risks = "formula", None, "", []
+    note = ""
+
+    # Cérebro GPT-6.3 recomenda por cima da fórmula. Sem credencial,
+    # quota estourada, erro ou resposta fora do padrão: fica a fórmula
+    # e a tela diz a fonte da nota com honestidade.
+    from app import brain as brain_mod
+    if brain_mod.configured():
+        if db.usage_count(user["id"], "brain_call") >= \
+                plan["brain_calls_month"]:
+            note = ("Limite de análises GPT-6.3 do plano atingido "
+                    "neste mês; mostramos a nota calculada."
+                    if lang == "pt" else
+                    "GPT-6.3 check limit for your plan reached this "
+                    "month; showing the calculated score.")
+        else:
+            margin = ((price - cost) / price * 100) if price > 0 else 0
+            try:
+                decision = brain_mod.get_client().decide_product(
+                    {"nome": name, "buscas_por_mes": search_volume,
+                     "interesse_0_100": trend_velocity,
+                     "custo": cost, "preco_de_venda": price,
+                     "margem_percentual": round(margin, 1),
+                     "concorrencia_0_100": saturation,
+                     "prazo_entrega_dias": shipping_days},
+                    formula_score=score, formula_tier=tier,
+                    budget=budget, lang=lang)
+            except brain_mod.BrainInvalid:
+                db.record_brain_call(user["id"], brain_mod.deployment(),
+                                     "invalid")
+                note = ("A análise GPT-6.3 veio fora do padrão; "
+                        "mostramos a nota calculada." if lang == "pt"
+                        else "The GPT-6.3 analysis came back off "
+                             "pattern; showing the calculated score.")
+            except brain_mod.BrainError:
+                db.record_brain_call(user["id"], brain_mod.deployment(),
+                                     "error")
+                note = ("A análise GPT-6.3 não respondeu agora; "
+                        "mostramos a nota calculada." if lang == "pt"
+                        else "GPT-6.3 did not answer just now; "
+                             "showing the calculated score.")
+            except brain_mod.BrainNotConfigured:
+                pass
+            else:
+                usage = decision.get("usage") or {}
+                db.record_brain_call(
+                    user["id"], decision.get("deployment", ""),
+                    "ok", usage=usage,
+                    estimated_cost=brain_mod.estimated_cost(
+                        usage.get("total_tokens")),
+                    currency=os.getenv(
+                        "DROPCRUNER_BRAIN_COST_CURRENCY", "USD"))
+                score = decision["nota"]
+                tier = decision["tier"]
+                source = "gpt63"
+                suggested = decision["investimento_sugerido"]
+                reason = decision["motivo"]
+                risks = decision["riscos"]
+
+    import json as _json
     with db.conn() as c:
-        count = c.execute(
-            "SELECT COUNT(*) AS n FROM candidates WHERE user_id=? AND status='candidate'",
-            (user["id"],)).fetchone()["n"]
-        if count >= plan["active_products"]:
-            return RedirectResponse(
-                "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
-                status_code=303)
         c.execute(
-            "INSERT INTO candidates (user_id, name, keyword, cost, price, pas_score, tier, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (user["id"], name, name, cost, price, result.pas_score,
-             result.tier.value, db.now_iso()),
+            "INSERT INTO candidates (user_id, name, keyword, cost, price,"
+            " pas_score, tier, score_source, suggested_investment,"
+            " decision_reason, decision_risks, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["id"], name, name, cost, price, score, tier, source,
+             suggested, reason, _json.dumps(risks, ensure_ascii=False),
+             db.now_iso()),
         )
     db.record_usage(user["id"], "pas_analysis")
-    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
-    verdict = DASH_STRINGS[lang]["verdicts"].get(result.tier.value,
-                                                 result.tier.value)
+    verdict = t["verdicts"].get(tier, tier)
     label = "Product score" if lang == "en" else "Nota do produto"
-    return RedirectResponse(
-        "/dashboard?msg=" + quote_plus(
-            f"{label}: {name} tirou {result.pas_score:.1f} — {verdict}."),
-        status_code=303)
+    source_label = t["source_gpt63"] if source == "gpt63" \
+        else t["source_formula"]
+    msg = f"{label} ({source_label}): {name} tirou {score:.1f} — {verdict}."
+    if suggested is not None:
+        msg += f" {t['suggested']}: ${suggested:.2f}."
+    if reason:
+        msg += f" {reason}"
+    if note:
+        msg += f" {note}"
+    return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
+                            status_code=303)
 
 
 @app.post("/stores/connect")
