@@ -278,3 +278,18 @@ Variáveis (só nomes): `DROPCRUNER_AZURE_OPENAI_ENDPOINT`,
 `DROPCRUNER_BRAIN_COST_PER_1K_TOKENS`/`DROPCRUNER_BRAIN_COST_CURRENCY`
 (opcionais). Nunca copiar chave de Gaia/Astra/Shezeni. Testes com API
 mockada, sem rede/gasto: `python tests/test_brain.py`.
+
+Simulador público aberto com limite (`/simulador` PT, `/simulator` EN,
+destaque no hero e na seção GPT-6.3 da home): sem cadastro, o visitante
+escolhe um exemplo pronto (bom/médio/saturado) ou preenche os dados do
+produto dele e vê em um clique nota 0-100, veredito direto (Testa /
+Aposta mais forte / Descarta), quanto investir sugerido (nunca acima do
+máximo informado), motivo simples e riscos — mesma fórmula do produto
+e, com credencial do cérebro no ambiente, recomendação GPT-6.3 com
+fonte honesta da nota. Limitado de propósito: 3 simulações grátis por
+visitante (contador visível; `DROPCRUNER_SIM_FREE_LIMIT`), depois pede
+conta grátis (Free tem 20 análises/mês); acompanhamento contínuo,
+alertas, vários produtos e histórico ficam pra conta. Anti-abuso por
+IP/hora (`DROPCRUNER_SIM_IP_HOURLY_CAP`, padrão 20) + cookie; nenhuma
+simulação pública grava dado pessoal nem pede e-mail. Testes:
+`python tests/test_simulator.py`.

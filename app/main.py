@@ -121,13 +121,25 @@ table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px
 .brain p{{font-size:18px;line-height:1.55;margin:0 0 10px}}
 .brain .brain-points{{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}}
 .brain .brain-points span{{border:1px solid var(--line);background:rgba(11,15,26,.55);border-radius:999px;padding:9px 15px;font-size:15px;font-weight:600}}
+.cta-row{{display:flex;flex-wrap:wrap;gap:12px;align-items:center}}
+.sim-examples{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0}}
+.sim-example{{text-align:left;width:100%;height:100%}}
+.sim-example b{{display:block;font-size:17px;margin-bottom:6px}}
+.sim-result{{border:1px solid var(--acc2);background:linear-gradient(135deg,#12233a,#0f2e26);border-radius:20px;padding:26px 22px;margin:22px 0}}
+.sim-score{{font-size:clamp(56px,14vw,88px);font-weight:900;line-height:1;color:var(--acc2)}}
+.sim-score small{{font-size:20px;color:var(--mut);font-weight:700}}
+.sim-verdict{{display:inline-block;font-size:20px;font-weight:800;background:var(--acc);color:#fff;border-radius:999px;padding:8px 18px;margin:10px 0}}
+.sim-verdict.discard{{background:#7a2440}}
+.sim-money{{font-size:clamp(24px,6vw,34px);font-weight:800}}
+.sim-form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 16px}}
+@media (max-width:640px){{.cta-row .btn{{flex:1 1 100%}}.sim-result{{padding:20px 16px}}}}
 .err{{background:#3a1622;border:1px solid #7a2440;padding:12px;border-radius:10px}}
 .ok{{background:#0f2e26;border:1px solid #1d6b55;padding:12px;border-radius:10px}}
 footer{{border-top:1px solid var(--line);margin-top:48px;padding-top:18px;color:var(--mut);font-size:14px}}
 </style></head><body><div class="wrap">
 <nav><div class="logo">Drop<span>Cruner</span></div>
 <div class="nav-links"><a href="/?lang=pt">PT</a><a href="/?lang=en">EN</a>
-<a href="/pricing">Planos</a><a href="/login">Entrar</a>
+<a href="/simulador">Simulador grátis</a><a href="/pricing">Planos</a><a href="/login">Entrar</a>
 <a class="btn" href="/signup">Começar grátis</a></div></nav>
 {body}
 <script>
@@ -197,7 +209,8 @@ def home(lang: str = "pt"):
         they bet on the wrong product, spend too much on it, and take too long to quit.
         DropCruner helps you choose better, spend the right amount on each product, and
         stop wasting money on what doesn't sell. You approve every step.</p>
-        <p><a class="btn" href="/signup?lang=en">Start free — no card needed</a></p></section>
+        <p class="cta-row"><a class="btn" href="/simulator?lang=en">Try the free simulator</a>
+        <a class="btn btn2" href="/signup?lang=en">Start free — no card needed</a></p></section>
         <section class="brain">
         <span class="brain-badge">Powered by GPT-6.3</span>
         <h2>Meet the brain behind DropCruner: <span>GPT-6.3</span></h2>
@@ -211,6 +224,7 @@ def home(lang: str = "pt"):
         <div class="brain-points"><span>Helps pick the product</span>
         <span>Scores every product</span><span>Says how much to invest</span>
         <span>Warns you to stop</span></div>
+        <p style="margin-top:18px"><a class="btn" href="/simulator?lang=en">Try the free simulator — no sign-up</a></p>
         </section>
         <h2>How DropCruner helps you</h2>
         <div class="grid">
@@ -244,7 +258,8 @@ def home(lang: str = "pt"):
         mesmo jeito: aposta no produto errado, gasta demais nele e demora pra desistir.
         O DropCruner ajuda você a escolher melhor, investir o valor certo em cada produto
         e parar de gastar no que não vende. Você aprova cada passo.</p>
-        <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></section>
+        <p class="cta-row"><a class="btn" href="/simulador">Testar o simulador grátis</a>
+        <a class="btn btn2" href="/signup">Começar grátis — sem cartão</a></p></section>
         <section class="brain">
         <span class="brain-badge">Powered by GPT-6.3</span>
         <h2>Conheça o cérebro do DropCruner: <span>GPT-6.3</span></h2>
@@ -258,6 +273,7 @@ def home(lang: str = "pt"):
         <div class="brain-points"><span>Ajuda a escolher o produto</span>
         <span>Dá a nota de cada produto</span><span>Diz quanto investir</span>
         <span>Avisa pra parar</span></div>
+        <p style="margin-top:18px"><a class="btn" href="/simulador">Testar o simulador grátis — sem cadastro</a></p>
         </section>
         <h2>Como o DropCruner ajuda você</h2>
         <div class="grid">
@@ -286,6 +302,265 @@ def home(lang: str = "pt"):
         <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></div>
         <h2>Planos</h2>{plan_cards('pt')}"""
     return page("DropCruner", body, lang)
+
+
+# ------------------------------------------------------- simulador aberto
+# Aberto sem cadastro, limitado de propósito: poucas simulações grátis
+# por visitante mostram o valor; acompanhamento contínuo, alertas,
+# vários produtos e histórico ficam pra conta (Free: 20 análises/mês).
+# Anti-abuso por IP + cookie; simulação pública não grava dado pessoal.
+import time as _time
+
+SIM_FREE_LIMIT = max(int(os.getenv("DROPCRUNER_SIM_FREE_LIMIT", "3")), 1)
+SIM_IP_HOURLY_CAP = max(int(os.getenv("DROPCRUNER_SIM_IP_HOURLY_CAP", "20")), 1)
+_sim_ip_hits: dict = {}
+
+
+def _sim_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "desconhecido"
+
+
+def _sim_used(request: Request) -> int:
+    """Simulações grátis já usadas: o maior entre cookie e IP (24h)."""
+    try:
+        cookie_used = int(request.cookies.get("dc_sim_used", "0"))
+    except ValueError:
+        cookie_used = 0
+    now = _time.time()
+    hits = [t for t in _sim_ip_hits.get(_sim_client_ip(request), [])
+            if now - t < 24 * 3600]
+    _sim_ip_hits[_sim_client_ip(request)] = hits
+    return max(cookie_used, len(hits))
+
+
+def _sim_ip_hourly(request: Request) -> int:
+    now = _time.time()
+    return sum(1 for t in _sim_ip_hits.get(_sim_client_ip(request), [])
+               if now - t < 3600)
+
+
+def _sim_record(request: Request) -> int:
+    ip = _sim_client_ip(request)
+    _sim_ip_hits.setdefault(ip, []).append(_time.time())
+    return _sim_used(request)
+
+
+SIM_STRINGS = {
+    "pt": {
+        "title": "Simulador grátis",
+        "h1": "Descubra se esse produto merece seu dinheiro",
+        "intro": "Sem cadastro e sem cartão. Escolha um exemplo pronto "
+                 "ou preencha os dados do seu produto: em um clique você "
+                 "vê a nota, o que fazer e quanto investir.",
+        "remaining": "Você tem {n} de {total} simulações grátis restantes.",
+        "examples": "Comece por um exemplo (1 clique)",
+        "see": "Ver a nota",
+        "or_yours": "Ou preencha os dados do seu produto",
+        "name": "Nome do produto (opcional)",
+        "price": "Preço de venda", "cost": "Custo no fornecedor",
+        "searches": "Buscas por mês",
+        "trend": "Interesse pelo produto (0 a 100)",
+        "crowded": "Quanta gente já vende isso (0 a 100)",
+        "shipping": "Prazo de entrega (dias)",
+        "budget": "Quanto você pode investir, no máximo",
+        "run": "Ver a nota do produto",
+        "score_label": "Nota do produto",
+        "source_gpt63": "análise GPT-6.3",
+        "source_formula": "nota calculada",
+        "invest": "Quanto investir sugerido",
+        "invest_note": "Nunca acima do máximo que você informou. "
+                       "Você aprova cada passo.",
+        "why": "Por quê", "risks": "Fique de olho",
+        "limit_title": "Suas simulações grátis acabaram",
+        "limit_msg": "Você usou suas simulações grátis. Crie a conta "
+                     "grátis pra continuar — sem cartão.",
+        "limit_more": "Na conta grátis você tem 20 análises por mês, "
+                      "salva seus produtos e acompanha de perto. "
+                      "Alertas, vários produtos e histórico completo "
+                      "ficam nos planos pagos.",
+        "cta_account": "Criar conta grátis pra salvar e acompanhar",
+        "again": "Simular outro produto",
+        "busy": "Muitas simulações seguidas por aqui. Espere um pouco "
+                "e tente de novo, ou crie a conta grátis pra continuar "
+                "sem espera.",
+        "money": "R$ {v}",
+    },
+    "en": {
+        "title": "Free simulator",
+        "h1": "Find out if this product deserves your money",
+        "intro": "No sign-up, no card. Pick a ready example or fill in "
+                 "your product: in one click you see the score, what to "
+                 "do and how much to invest.",
+        "remaining": "You have {n} of {total} free simulations left.",
+        "examples": "Start with an example (1 click)",
+        "see": "See the score",
+        "or_yours": "Or fill in your own product",
+        "name": "Product name (optional)",
+        "price": "Selling price", "cost": "Supplier cost",
+        "searches": "Searches per month",
+        "trend": "Interest in this product (0 to 100)",
+        "crowded": "How many already sell this (0 to 100)",
+        "shipping": "Delivery time (days)",
+        "budget": "Most you can invest",
+        "run": "See the product score",
+        "score_label": "Product score",
+        "source_gpt63": "GPT-6.3 analysis",
+        "source_formula": "calculated score",
+        "invest": "Suggested investment",
+        "invest_note": "Never above the maximum you entered. "
+                       "You approve every step.",
+        "why": "Why", "risks": "Watch out for",
+        "limit_title": "Your free simulations are over",
+        "limit_msg": "You used your free simulations. Create the free "
+                     "account to keep going — no card needed.",
+        "limit_more": "The free account gives you 20 checks a month, "
+                      "saves your products and keeps a close watch. "
+                      "Alerts, many products and full history are on "
+                      "the paid plans.",
+        "cta_account": "Create a free account to save and track",
+        "again": "Simulate another product",
+        "busy": "Too many simulations in a row here. Wait a bit and "
+                "try again, or create the free account to keep going "
+                "with no waiting.",
+        "money": "US$ {v}",
+    },
+}
+
+
+def _sim_money(t, value):
+    return t["money"].format(v=f"{value:,.2f}").replace(",", "X") \
+        .replace(".", ",").replace("X", ".") if "R$" in t["money"] \
+        else t["money"].format(v=f"{value:,.2f}")
+
+
+def _sim_page(lang, remaining, result=None, notice=""):
+    from app.simulator import EXAMPLES
+    t = SIM_STRINGS[lang]
+    path = "/simulator" if lang == "en" else "/simulador"
+    signup = "/signup?lang=en" if lang == "en" else "/signup"
+    parts = [f"<section class='hero'><h1>{t['h1']}</h1>"
+             f"<p class='mut' style='font-size:19px'>{t['intro']}</p>"
+             f"<p><span class='badge'>"
+             + t["remaining"].format(n=max(remaining, 0),
+                                     total=SIM_FREE_LIMIT)
+             + "</span></p></section>"]
+    if notice:
+        parts.append(f"<p class='err'>{html.escape(notice)}</p>")
+    if result is not None:
+        source = t["source_gpt63"] if result["source"] == "gpt63" \
+            else t["source_formula"]
+        name = result["data"].get("name") or ""
+        risks = "".join(f"<li>{html.escape(r)}</li>"
+                        for r in result["risks"])
+        parts.append(f"""
+        <section class="sim-result">
+          <p class="mut" style="margin:0">{t['score_label']} · {source}
+          {('· ' + html.escape(name)) if name else ''}</p>
+          <div class="sim-score">{result['score']:.0f}<small> / 100</small></div>
+          <div><span class="sim-verdict {result['tier']}">{html.escape(result['verdict'])}</span></div>
+          <p class="mut" style="margin-bottom:2px">{t['invest']}</p>
+          <div class="sim-money">{_sim_money(t, result['suggested'])}</div>
+          <p class="mut">{t['invest_note']}</p>
+          <h3>{t['why']}</h3><p>{html.escape(result['reason'])}</p>
+          <h3>{t['risks']}</h3><ul>{risks}</ul>
+          <p class="cta-row"><a class="btn" href="{signup}">{t['cta_account']}</a>
+          <a class="btn btn2" href="{path}">{t['again']}</a></p>
+        </section>""")
+    if remaining <= 0:
+        parts.append(f"""
+        <section class="card"><h2>{t['limit_title']}</h2>
+        <p style="font-size:18px">{t['limit_msg']}</p>
+        <p class="mut">{t['limit_more']}</p>
+        <p><a class="btn" href="{signup}">{t['cta_account']}</a></p>
+        </section>""")
+        return page(t["title"], "".join(parts), lang)
+    examples = ""
+    for key, ex in EXAMPLES.items():
+        label = ex["name_en"] if lang == "en" else ex["name_pt"]
+        examples += f"""
+        <form method="post" action="{path}">
+          <input type="hidden" name="example" value="{key}">
+          <button class="btn btn2 sim-example" type="submit">
+          <b>{html.escape(label)}</b>{t['see']} →</button>
+        </form>"""
+    parts.append(f"<h2>{t['examples']}</h2>"
+                 f"<div class='sim-examples'>{examples}</div>")
+    parts.append(f"""
+    <h2>{t['or_yours']}</h2>
+    <form method="post" action="{path}" class="card">
+      <div class="sim-form">
+      <label>{t['name']}<input name="name" maxlength="80"></label>
+      <label>{t['price']}<input name="price" type="number" step="0.01" min="0" value="89.90" required></label>
+      <label>{t['cost']}<input name="cost" type="number" step="0.01" min="0" value="30" required></label>
+      <label>{t['searches']}<input name="search_volume" type="number" min="0" value="50000"></label>
+      <label>{t['trend']}<input name="trend_velocity" type="number" min="0" max="100" value="70"></label>
+      <label>{t['crowded']}<input name="saturation" type="number" min="0" max="100" value="40"></label>
+      <label>{t['shipping']}<input name="shipping_days" type="number" min="1" max="120" value="10"></label>
+      <label>{t['budget']}<input name="budget" type="number" step="0.01" min="0" value="100"></label>
+      </div>
+      <button class="btn" type="submit">{t['run']}</button>
+    </form>""")
+    return page(t["title"], "".join(parts), lang)
+
+
+@app.get("/simulador", response_class=HTMLResponse)
+def simulator_pt(request: Request, lang: str = "pt"):
+    lang = "en" if lang == "en" else "pt"
+    remaining = SIM_FREE_LIMIT - _sim_used(request)
+    return _sim_page(lang, remaining)
+
+
+@app.get("/simulator", response_class=HTMLResponse)
+def simulator_en(request: Request, lang: str = "en"):
+    lang = "pt" if lang == "pt" else "en"
+    remaining = SIM_FREE_LIMIT - _sim_used(request)
+    return _sim_page(lang, remaining)
+
+
+@app.post("/simulador", response_class=HTMLResponse)
+@app.post("/simulator", response_class=HTMLResponse)
+def simulator_run(request: Request, example: str = Form(""),
+                  name: str = Form(""), price: float = Form(0),
+                  cost: float = Form(0),
+                  search_volume: float = Form(0),
+                  trend_velocity: float = Form(50),
+                  saturation: float = Form(50),
+                  shipping_days: int = Form(10),
+                  budget: float = Form(0)):
+    lang = "en" if request.url.path.startswith("/simulator") else "pt"
+    t = SIM_STRINGS[lang]
+    logged = current_user(request) is not None
+    used = _sim_used(request)
+    if not logged and used >= SIM_FREE_LIMIT:
+        return _sim_page(lang, 0)
+    if _sim_ip_hourly(request) >= SIM_IP_HOURLY_CAP:
+        return _sim_page(lang, max(SIM_FREE_LIMIT - used, 0),
+                         notice=t["busy"])
+    from app.simulator import EXAMPLES, run_simulation
+    if example in EXAMPLES:
+        ex = dict(EXAMPLES[example])
+        ex["name"] = ex["name_en"] if lang == "en" else ex["name_pt"]
+        raw = ex
+    else:
+        raw = {"name": name, "price": price, "cost": cost,
+               "search_volume": search_volume,
+               "trend_velocity": trend_velocity,
+               "saturation": saturation,
+               "shipping_days": shipping_days, "budget": budget}
+    result = run_simulation(raw, lang=lang)
+    if logged:
+        return _sim_page(lang, SIM_FREE_LIMIT, result=result)
+    used_after = _sim_record(request)
+    remaining = max(SIM_FREE_LIMIT - used_after, 0)
+    response = _sim_page(lang, remaining, result=result)
+    response.set_cookie(
+        "dc_sim_used", str(used_after), max_age=24 * 3600,
+        httponly=True, samesite="lax",
+        secure=os.getenv("DROPCRUNER_SECURE_COOKIE", "0") == "1")
+    return response
 
 
 @app.get("/pricing", response_class=HTMLResponse)
