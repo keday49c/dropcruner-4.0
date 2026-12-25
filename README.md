@@ -175,3 +175,23 @@ dropcruner-4.0/
 ## Licença
 
 Proprietário — DropCruner 4.0 © 2024-2026
+
+## Produto comercial (Fase 1 — beta)
+
+App web multi-tenant em `app/` (conta/login, planos com quota backend,
+dashboard PAS/P&L, conexão Shopify com token criptografado, checkout
+Mercado Pago PT / Stripe EN com ativação só após pagamento confirmado,
+pedido CJ semiautomático e admin). Preços aprovados: Free R$ 0 ·
+Starter R$ 39,90 · Pro R$ 79,90 · Studio R$ 149,90 (EN US$ 0/9,90/19,90/39,90).
+Plano completo em `PLANO-COMERCIAL-DROPCRUNER.md`.
+
+```bash
+pip install -r requirements.txt
+python run_app.py          # http://localhost:8790
+python tests/test_app.py   # fluxo comercial ponta a ponta
+python tests/test_bugfixes.py
+```
+
+Produção exige `DROPCRUNER_SECRET`, `DROPCRUNER_ENCRYPTION_KEY` (Fernet),
+`DROPCRUNER_ADMIN_EMAIL`, `DROPCRUNER_BILLING_WEBHOOK_SECRET`,
+`DROPCRUNER_SECURE_COOKIE=1` atrás de HTTPS e os links `CHECKOUT_*`.

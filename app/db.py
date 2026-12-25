@@ -1,0 +1,139 @@
+"""Banco multi-tenant do DropCruner comercial (Fase 1: SQLite).
+
+Contrato pensado para migrar para Postgres: toda tabela de cliente tem
+user_id (tenant) e nenhuma consulta cruza tenants.
+"""
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def db_path() -> str:
+    return os.getenv(
+        "DROPCRUNER_APP_DB", str(BASE_DIR / "data" / "dropcruner-app.db")
+    )
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def conn():
+    path = db_path()
+    if path != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(path)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield c
+        c.commit()
+    finally:
+        c.close()
+
+
+def init_db():
+    with conn() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                name TEXT DEFAULT '',
+                password_hash TEXT NOT NULL,
+                plan TEXT NOT NULL DEFAULT 'free',
+                plan_status TEXT NOT NULL DEFAULT 'active',
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                lang TEXT NOT NULL DEFAULT 'pt',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                platform TEXT NOT NULL DEFAULT 'shopify',
+                domain TEXT NOT NULL,
+                access_token_enc TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'connected',
+                created_at TEXT NOT NULL,
+                UNIQUE(user_id, platform, domain)
+            );
+            CREATE TABLE IF NOT EXISTS candidates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                name TEXT NOT NULL,
+                keyword TEXT DEFAULT '',
+                niche TEXT DEFAULT '',
+                cost REAL NOT NULL DEFAULT 0,
+                price REAL NOT NULL DEFAULT 0,
+                pas_score REAL,
+                tier TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'candidate',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS usage_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                kind TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                period TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                plan TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                external_id TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS purchase_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                candidate_id INTEGER REFERENCES candidates(id),
+                supplier TEXT NOT NULL DEFAULT 'cj',
+                quantity INTEGER NOT NULL DEFAULT 1,
+                unit_cost REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'draft',
+                external_id TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+
+
+def current_period() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def usage_count(user_id: int, kind: str) -> int:
+    with conn() as c:
+        row = c.execute(
+            "SELECT COALESCE(SUM(quantity),0) AS n FROM usage_ledger"
+            " WHERE user_id=? AND kind=? AND period=?",
+            (user_id, kind, current_period()),
+        ).fetchone()
+        return int(row["n"])
+
+
+def record_usage(user_id: int, kind: str, quantity: int = 1):
+    with conn() as c:
+        c.execute(
+            "INSERT INTO usage_ledger (user_id, kind, quantity, period, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (user_id, kind, quantity, current_period(), now_iso()),
+        )

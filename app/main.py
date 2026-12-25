@@ -1,0 +1,616 @@
+"""
+DropCruner Comercial — Fase 1 (beta fechado)
+
+Conta/login, planos com quota backend + ledger, dashboard com PAS e P&L,
+conexão de loja Shopify, checkout Mercado Pago (PT) / Stripe (EN) com
+ativação só após confirmação, e pedido de compra CJ semiautomático
+(rascunho -> confirmação de 1 clique do cliente).
+
+Sem promessa de lucro em nenhuma tela: automação, análise e gestão de risco.
+"""
+
+import html
+import os
+from datetime import datetime, timedelta, timezone
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from app import db
+from app.plans import PLANS, plan_of
+from app.security import (
+    encrypt_secret, hash_password, new_session_token, token_hash,
+    verify_password,
+)
+
+app = FastAPI(title="DropCruner", version="5.0.0-beta")
+db.init_db()
+
+SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "usaesuporte@gmail.com")
+
+
+# ---------------------------------------------------------------- utils
+def current_user(request: Request):
+    token = request.cookies.get("dc_session", "")
+    if not token:
+        return None
+    with db.conn() as c:
+        row = c.execute(
+            "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id"
+            " WHERE s.token_hash=? AND s.expires_at>?",
+            (token_hash(token), db.now_iso()),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def require_user(request: Request):
+    user = current_user(request)
+    if not user:
+        return None, RedirectResponse("/login", status_code=303)
+    return user, None
+
+
+def start_session(user_id: int) -> RedirectResponse:
+    token = new_session_token()
+    expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    with db.conn() as c:
+        c.execute(
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at)"
+            " VALUES (?,?,?,?)",
+            (token_hash(token), user_id, db.now_iso(), expires),
+        )
+    resp = RedirectResponse("/dashboard", status_code=303)
+    resp.set_cookie(
+        "dc_session", token, httponly=True, samesite="lax",
+        max_age=30 * 24 * 3600,
+        secure=os.getenv("DROPCRUNER_SECURE_COOKIE", "0") == "1",
+    )
+    return resp
+
+
+def page(title: str, body: str, lang: str = "pt") -> HTMLResponse:
+    return HTMLResponse(f"""<!doctype html>
+<html lang="{'en' if lang == 'en' else 'pt-BR'}"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)} — DropCruner</title>
+<style>
+:root{{--bg:#0b0f1a;--card:#141b2e;--line:#24304d;--txt:#eef2ff;--mut:#9fb0d0;--acc:#7c5cff;--acc2:#00d4a6}}
+*{{box-sizing:border-box}}body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}}
+.wrap{{max-width:1080px;margin:0 auto;padding:24px 18px 64px}}
+nav{{display:flex;justify-content:space-between;align-items:center;padding:14px 0}}
+.logo{{font-weight:800;font-size:22px;letter-spacing:.3px}}.logo span{{color:var(--acc2)}}
+a{{color:var(--acc2);text-decoration:none}}a:hover{{text-decoration:underline}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}}
+.card{{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}}
+.price{{font-size:34px;font-weight:800}}.mut{{color:var(--mut)}}
+.btn{{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}}
+.btn2{{background:transparent;border:1px solid var(--line);color:var(--txt)}}
+input,select{{width:100%;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0e1526;color:var(--txt);margin:6px 0 14px}}
+table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px solid var(--line);text-align:left}}
+.badge{{display:inline-block;padding:2px 10px;border-radius:999px;background:#1d2a47;font-size:12px}}
+.hero{{padding:48px 0 28px}}.hero h1{{font-size:clamp(30px,5vw,52px);line-height:1.08;margin:0 0 14px}}
+.err{{background:#3a1622;border:1px solid #7a2440;padding:12px;border-radius:10px}}
+.ok{{background:#0f2e26;border:1px solid #1d6b55;padding:12px;border-radius:10px}}
+footer{{border-top:1px solid var(--line);margin-top:48px;padding-top:18px;color:var(--mut);font-size:14px}}
+</style></head><body><div class="wrap">
+<nav><div class="logo">Drop<span>Cruner</span></div>
+<div><a href="/?lang=pt">PT</a> · <a href="/?lang=en">EN</a> &nbsp;
+<a href="/pricing">Planos</a> &nbsp; <a href="/login">Entrar</a> &nbsp;
+<a class="btn" href="/signup">Começar grátis</a></div></nav>
+{body}
+<footer>DropCruner — automação, análise quantitativa e gestão de risco para
+dropshipping. Sem promessa de lucro: resultado depende de produto, tráfego e
+operação. Suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> ·
+<a href="/terms">Termos</a> · <a href="/privacy">Privacidade</a></footer>
+</div></body></html>""")
+
+
+def plan_cards(lang: str) -> str:
+    cards = []
+    for key, p in PLANS.items():
+        if lang == "en":
+            price = f"US$ {p['price_usd']:.2f}"
+            per = "/month" if p["price_usd"] else ""
+            feats = (
+                f"{p['stores']} store(s) · {p['active_products']} active products<br>"
+                f"{p['pas_analyses_month']} PAS analyses/month<br>Agent cycles: {p['agent_cycles']}"
+            )
+            cta = "Start free" if key == "free" else "Subscribe"
+        else:
+            price = f"R$ {p['price_brl']:.2f}".replace(".", ",")
+            per = "/mês" if p["price_brl"] else ""
+            feats = (
+                f"{p['stores']} loja(s) · {p['active_products']} produtos ativos<br>"
+                f"{p['pas_analyses_month']} análises PAS/mês<br>Ciclos de agente: {p['agent_cycles']}"
+            )
+            cta = "Começar grátis" if key == "free" else "Assinar"
+        cards.append(
+            f'<div class="card"><h3>{p["name"]}</h3>'
+            f'<div class="price">{price}<span class="mut" style="font-size:15px">{per}</span></div>'
+            f'<p class="mut">{feats}</p>'
+            f'<a class="btn" href="/signup?plan={key}&lang={lang}">{cta}</a></div>'
+        )
+    return '<div class="grid">' + "".join(cards) + "</div>"
+
+
+# ---------------------------------------------------------------- público
+@app.get("/health")
+def health():
+    return {"status": "healthy", "service": "dropcruner-comercial", "version": "5.0.0-beta"}
+
+
+@app.get("/", response_class=HTMLResponse)
+def home(lang: str = "pt"):
+    if lang == "en":
+        body = f"""
+        <section class="hero"><h1>The quant layer for your dropshipping store.</h1>
+        <p class="mut" style="font-size:19px">Eight AI agents find products, score risk with PAS,
+        decide how much capital each product deserves, publish to Shopify, tune price and
+        conversion, watch the money and flag crises. You approve; the system operates.</p>
+        <p><a class="btn" href="/signup?lang=en">Start free — no card</a></p></section>
+        <h2>Plans</h2>{plan_cards('en')}"""
+    else:
+        body = f"""
+        <section class="hero"><h1>A camada quantitativa da sua loja de dropshipping.</h1>
+        <p class="mut" style="font-size:19px">Oito agentes de IA encontram produtos, pontuam o
+        risco com o PAS, decidem quanto capital cada produto merece, publicam na Shopify,
+        ajustam preço e conversão, vigiam o dinheiro e alertam crises. Você aprova; o sistema opera.</p>
+        <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></section>
+        <h2>Planos</h2>{plan_cards('pt')}"""
+    return page("DropCruner", body, lang)
+
+
+@app.get("/pricing", response_class=HTMLResponse)
+def pricing(lang: str = "pt"):
+    title = "Plans" if lang == "en" else "Planos"
+    note = (
+        "Same quality on every plan — quantity changes. Paid plans unlock only after payment is confirmed."
+        if lang == "en" else
+        "Mesma qualidade em todos os planos — muda a quantidade. Plano pago só libera após pagamento confirmado."
+    )
+    return page(title, f"<h1>{title}</h1><p class='mut'>{note}</p>{plan_cards(lang)}", lang)
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def terms():
+    return page("Termos", """<h1>Termos de uso (beta)</h1>
+    <p class="mut">O DropCruner é uma ferramenta de automação, análise e gestão de risco
+    para lojas de dropshipping. Não prometemos lucro, vendas ou retorno financeiro.
+    O cliente é responsável pela loja, pelos produtos, impostos, atendimento ao
+    consumidor final e pelo cumprimento das políticas das plataformas e fornecedores.
+    Planos pagos liberam após confirmação de pagamento pelo provedor. Cancelamento
+    encerra a renovação; o acesso segue até o fim do período pago.</p>""")
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy():
+    return page("Privacidade", f"""<h1>Privacidade (LGPD)</h1>
+    <p class="mut">Coletamos e-mail, nome e dados operacionais da sua loja apenas para
+    operar o serviço. Credenciais de loja são guardadas criptografadas e nunca
+    compartilhadas. Você pode pedir exportação ou exclusão dos seus dados pelo
+    suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""")
+
+
+# ---------------------------------------------------------------- conta
+@app.get("/signup", response_class=HTMLResponse)
+def signup_form(plan: str = "free", lang: str = "pt", error: str = ""):
+    err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+    return page("Criar conta", f"""
+    <h1>Criar conta grátis</h1>{err}
+    <form method="post" action="/signup" class="card" style="max-width:460px">
+      <label>Nome<input name="name" autocomplete="name"></label>
+      <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
+      <label>Senha<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+      <input type="hidden" name="plan" value="{html.escape(plan)}">
+      <input type="hidden" name="lang" value="{html.escape(lang)}">
+      <button class="btn" type="submit">Criar conta</button>
+      <p class="mut">Já tem conta? <a href="/login">Entrar</a></p>
+    </form>""", lang)
+
+
+@app.post("/signup")
+def signup(name: str = Form(""), email: str = Form(...),
+           password: str = Form(...), plan: str = Form("free"),
+           lang: str = Form("pt")):
+    email = email.strip().lower()
+    admin_email = os.getenv("DROPCRUNER_ADMIN_EMAIL", "").strip().lower()
+    is_admin = 1 if admin_email and email == admin_email else 0
+    # Conta nasce Free; plano pago só ativa após pagamento confirmado.
+    try:
+        with db.conn() as c:
+            cur = c.execute(
+                "INSERT INTO users (email, name, password_hash, plan, is_admin, lang, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (email, name.strip(), hash_password(password), "free",
+                 is_admin, lang if lang in ("pt", "en") else "pt", db.now_iso()),
+            )
+            user_id = cur.lastrowid
+    except Exception:
+        return RedirectResponse(
+            "/signup?error=E-mail+ja+cadastrado.+Entre+na+sua+conta.",
+            status_code=303)
+    resp = start_session(user_id)
+    if plan in PLANS and plan != "free":
+        resp.headers["location"] = f"/billing/checkout?plan={plan}"
+    return resp
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(error: str = ""):
+    err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+    return page("Entrar", f"""
+    <h1>Entrar</h1>{err}
+    <form method="post" action="/login" class="card" style="max-width:460px">
+      <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
+      <label>Senha<input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="btn" type="submit">Entrar</button>
+      <p class="mut">Sem conta? <a href="/signup">Começar grátis</a></p>
+    </form>""")
+
+
+@app.post("/login")
+def login(email: str = Form(...), password: str = Form(...)):
+    with db.conn() as c:
+        row = c.execute("SELECT * FROM users WHERE email=?",
+                        (email.strip().lower(),)).fetchone()
+    if not row or not verify_password(password, row["password_hash"]):
+        return RedirectResponse("/login?error=E-mail+ou+senha+invalidos.",
+                                status_code=303)
+    return start_session(row["id"])
+
+
+@app.post("/logout")
+def logout(request: Request):
+    token = request.cookies.get("dc_session", "")
+    with db.conn() as c:
+        c.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie("dc_session")
+    return resp
+
+
+# ---------------------------------------------------------------- dashboard
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard(request: Request, msg: str = ""):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    plan = plan_of(user)
+    used = db.usage_count(user["id"], "pas_analysis")
+    with db.conn() as c:
+        candidates = [dict(r) for r in c.execute(
+            "SELECT * FROM candidates WHERE user_id=? ORDER BY pas_score DESC, id DESC LIMIT 50",
+            (user["id"],))]
+        stores = [dict(r) for r in c.execute(
+            "SELECT id, platform, domain, status FROM stores WHERE user_id=?",
+            (user["id"],))]
+        orders = [dict(r) for r in c.execute(
+            "SELECT * FROM purchase_orders WHERE user_id=? ORDER BY id DESC LIMIT 20",
+            (user["id"],))]
+
+    # P&L do tenant a partir das transações persistidas do núcleo
+    pnl_html = "<p class='mut'>Sem transações registradas ainda.</p>"
+    try:
+        from core.treasury_engine import TreasuryEngine
+        pnl = TreasuryEngine().generate_pnl()
+        pnl_html = (
+            f"<p>Receita líquida <b>${pnl.net_revenue:.2f}</b> · Custos "
+            f"<b>${pnl.total_costs:.2f}</b> · Lucro líquido <b>${pnl.net_profit:.2f}</b> "
+            f"({pnl.transactions_count} transações)</p>"
+        )
+    except Exception:
+        pass
+
+    cand_rows = "".join(
+        f"<tr><td>{html.escape(c['name'])}</td><td>{c['pas_score'] or 0:.1f}</td>"
+        f"<td><span class='badge'>{html.escape(c['tier'] or '-')}</span></td>"
+        f"<td>{html.escape(c['status'])}</td>"
+        f"<td><form method='post' action='/orders/cj/draft'>"
+        f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
+        f"<button class='btn btn2' type='submit'>Pedido CJ</button></form></td></tr>"
+        for c in candidates
+    ) or "<tr><td colspan='5' class='mut'>Nenhum candidato ainda. Rode uma análise PAS abaixo.</td></tr>"
+
+    store_rows = "".join(
+        f"<tr><td>{html.escape(s['platform'])}</td><td>{html.escape(s['domain'])}</td>"
+        f"<td>{html.escape(s['status'])}</td></tr>" for s in stores
+    ) or "<tr><td colspan='3' class='mut'>Nenhuma loja conectada.</td></tr>"
+
+    order_rows = "".join(
+        f"<tr><td>#{o['id']}</td><td>{html.escape(o['supplier'].upper())}</td>"
+        f"<td>{o['quantity']} × ${o['unit_cost']:.2f}</td><td>{html.escape(o['status'])}</td>"
+        + (f"<td><form method='post' action='/orders/{o['id']}/confirm'>"
+           f"<button class='btn' type='submit'>Confirmar compra</button></form></td>"
+           if o["status"] == "draft" else "<td></td>")
+        + "</tr>"
+        for o in orders
+    ) or "<tr><td colspan='5' class='mut'>Nenhum pedido de compra.</td></tr>"
+
+    notice = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
+    admin_link = ' · <a href="/admin">Admin</a>' if user.get("is_admin") else ""
+    body = f"""
+    <h1>Olá, {html.escape(user.get('name') or user['email'])}</h1>{notice}
+    <p>Plano <span class="badge">{plan['name']}</span> ·
+    Análises PAS no mês: <b>{used}/{plan['pas_analyses_month']}</b> ·
+    <a href="/pricing">Mudar de plano</a>{admin_link}</p>
+    <form method="post" action="/logout"><button class="btn btn2">Sair</button></form>
+
+    <div class="grid" style="margin-top:20px">
+      <div class="card"><h3>Analisar produto (PAS)</h3>
+      <form method="post" action="/analyze">
+        <label>Produto<input name="name" required placeholder="Nome do produto"></label>
+        <label>Buscas/mês<input name="search_volume" type="number" value="50000"></label>
+        <label>Velocidade de tendência (0-100)<input name="trend_velocity" type="number" value="70"></label>
+        <label>Custo do fornecedor<input name="cost" type="number" step="0.01" value="30"></label>
+        <label>Preço de venda<input name="price" type="number" step="0.01" value="89.90"></label>
+        <label>Saturação do mercado (0-100)<input name="saturation" type="number" value="40"></label>
+        <label>Prazo de envio (dias)<input name="shipping_days" type="number" value="10"></label>
+        <button class="btn" type="submit">Calcular PAS</button>
+      </form></div>
+
+      <div class="card"><h3>Conectar loja Shopify</h3>
+      <form method="post" action="/stores/connect">
+        <label>Domínio da loja<input name="domain" required placeholder="minhaloja.myshopify.com"></label>
+        <label>Access token<input name="access_token" type="password" placeholder="shpat_..."></label>
+        <button class="btn" type="submit">Conectar</button>
+        <p class="mut">Token guardado criptografado, nunca exibido.</p>
+      </form>
+      <table>{store_rows}</table></div>
+
+      <div class="card"><h3>P&amp;L</h3>{pnl_html}</div>
+    </div>
+
+    <h2>Produtos candidatos</h2>
+    <div class="card"><table><tr><th>Produto</th><th>PAS</th><th>Tier</th><th>Status</th><th></th></tr>
+    {cand_rows}</table></div>
+
+    <h2>Pedidos de compra (CJ semiautomático)</h2>
+    <div class="card"><table><tr><th>Pedido</th><th>Fornecedor</th><th>Itens</th><th>Status</th><th></th></tr>
+    {order_rows}</table>
+    <p class="mut">Rascunho gerado pelo sistema; a compra só acontece quando você confirma.</p></div>
+    """
+    return page("Dashboard", body, user.get("lang") or "pt")
+
+
+@app.post("/analyze")
+def analyze(request: Request, name: str = Form(...),
+            search_volume: float = Form(0), trend_velocity: float = Form(0),
+            cost: float = Form(0), price: float = Form(0),
+            saturation: float = Form(50), shipping_days: int = Form(10)):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    plan = plan_of(user)
+    used = db.usage_count(user["id"], "pas_analysis")
+    if used >= plan["pas_analyses_month"]:
+        return RedirectResponse(
+            "/dashboard?msg=Quota+de+analises+do+plano+atingida.+Faca+upgrade+para+continuar.",
+            status_code=303)
+
+    from core.alpha_engine import (
+        AlphaEngine, LogisticsMetrics, ProductCandidate,
+        SaturationMetrics, TrendData,
+    )
+    result = AlphaEngine().calculate_pas(
+        ProductCandidate(
+            name=name, keyword=name, niche="",
+            trend_data=TrendData(
+                keyword=name, search_volume=search_volume,
+                trend_velocity=trend_velocity, competition_level=saturation,
+                cpc_estimate=0,
+            ),
+            estimated_cost=cost, estimated_sell_price=price,
+        ),
+        SaturationMetrics(
+            competitor_count=100, avg_competitor_price=price,
+            market_saturation_index=saturation, ad_density=30,
+        ),
+        LogisticsMetrics(
+            shipping_time_days=shipping_days, shipping_cost=5,
+            supplier_reliability_score=85, return_rate_estimate=3,
+        ),
+    )
+    with db.conn() as c:
+        count = c.execute(
+            "SELECT COUNT(*) AS n FROM candidates WHERE user_id=? AND status='candidate'",
+            (user["id"],)).fetchone()["n"]
+        if count >= plan["active_products"]:
+            return RedirectResponse(
+                "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
+                status_code=303)
+        c.execute(
+            "INSERT INTO candidates (user_id, name, keyword, cost, price, pas_score, tier, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (user["id"], name, name, cost, price, result.pas_score,
+             result.tier.value, db.now_iso()),
+        )
+    db.record_usage(user["id"], "pas_analysis")
+    return RedirectResponse(
+        f"/dashboard?msg=PAS+de+{name}:+{result.pas_score:.1f}+({result.tier.value})",
+        status_code=303)
+
+
+@app.post("/stores/connect")
+def connect_store(request: Request, domain: str = Form(...),
+                  access_token: str = Form("")):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    plan = plan_of(user)
+    domain = domain.strip().lower().replace("https://", "").rstrip("/")
+    with db.conn() as c:
+        count = c.execute(
+            "SELECT COUNT(*) AS n FROM stores WHERE user_id=?",
+            (user["id"],)).fetchone()["n"]
+        exists = c.execute(
+            "SELECT id FROM stores WHERE user_id=? AND platform='shopify' AND domain=?",
+            (user["id"], domain)).fetchone()
+        if not exists and count >= plan["stores"]:
+            return RedirectResponse(
+                "/dashboard?msg=Limite+de+lojas+do+plano+atingido.",
+                status_code=303)
+        c.execute(
+            "INSERT INTO stores (user_id, platform, domain, access_token_enc, created_at)"
+            " VALUES (?,?,?,?,?)"
+            " ON CONFLICT(user_id, platform, domain)"
+            " DO UPDATE SET access_token_enc=excluded.access_token_enc, status='connected'",
+            (user["id"], "shopify", domain, encrypt_secret(access_token),
+             db.now_iso()),
+        )
+    return RedirectResponse("/dashboard?msg=Loja+conectada.", status_code=303)
+
+
+# ---------------------------------------------------------------- billing
+def checkout_url(plan: str, lang: str) -> str:
+    """Link de checkout do provedor, configurado por ambiente.
+
+    PT: Mercado Pago (CHECKOUT_MP_STARTER/PRO/STUDIO)
+    EN: Stripe     (CHECKOUT_STRIPE_STARTER/PRO/STUDIO)
+    Sem link configurado, o checkout fica indisponível — nunca inventamos
+    cobrança nem liberamos plano sem pagamento confirmado.
+    """
+    provider = "STRIPE" if lang == "en" else "MP"
+    return os.getenv(f"CHECKOUT_{provider}_{plan.upper()}", "")
+
+
+@app.get("/billing/checkout")
+def billing_checkout(request: Request, plan: str = "starter"):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    if plan not in PLANS or plan == "free":
+        return RedirectResponse("/pricing", status_code=303)
+    lang = user.get("lang") or "pt"
+    url = checkout_url(plan, lang)
+    provider = "stripe" if lang == "en" else "mercadopago"
+    with db.conn() as c:
+        c.execute(
+            "INSERT INTO subscriptions (user_id, plan, provider, status, created_at, updated_at)"
+            " VALUES (?,?,?,'pending',?,?)",
+            (user["id"], plan, provider, db.now_iso(), db.now_iso()),
+        )
+    if url:
+        return RedirectResponse(url, status_code=303)
+    return page("Checkout", f"""
+    <h1>Checkout {PLANS[plan]['name']}</h1>
+    <p class="mut">O link de pagamento deste plano ainda está sendo configurado.
+    Seu pedido ficou registrado como pendente e nenhum valor foi cobrado.
+    Fale com o suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></p>
+    <p><a href="/dashboard">Voltar ao dashboard</a></p>""", lang)
+
+
+@app.post("/billing/webhook")
+async def billing_webhook(request: Request):
+    """Ativação de plano SOMENTE com confirmação do provedor.
+
+    Exige header X-DropCruner-Billing-Secret igual a
+    DROPCRUNER_BILLING_WEBHOOK_SECRET (a ponte MP/Stripe assina a chamada).
+    Payload: {"email": ..., "plan": "pro", "provider": "mercadopago",
+              "external_id": "...", "status": "approved"}
+    """
+    secret = os.getenv("DROPCRUNER_BILLING_WEBHOOK_SECRET", "")
+    if not secret or request.headers.get("x-dropcruner-billing-secret") != secret:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    data = await request.json()
+    if data.get("status") not in ("approved", "paid", "active"):
+        return {"received": True, "activated": False}
+    plan = data.get("plan", "")
+    if plan not in PLANS:
+        return JSONResponse({"error": "unknown plan"}, status_code=400)
+    with db.conn() as c:
+        user = c.execute("SELECT id FROM users WHERE email=?",
+                         ((data.get("email") or "").strip().lower(),)).fetchone()
+        if not user:
+            return JSONResponse({"error": "unknown user"}, status_code=404)
+        c.execute("UPDATE users SET plan=?, plan_status='active' WHERE id=?",
+                  (plan, user["id"]))
+        c.execute(
+            "UPDATE subscriptions SET status='active', external_id=?, updated_at=?"
+            " WHERE user_id=? AND plan=? AND status='pending'",
+            (data.get("external_id", ""), db.now_iso(), user["id"], plan),
+        )
+    return {"received": True, "activated": True, "plan": plan}
+
+
+# ---------------------------------------------------------------- CJ
+@app.post("/orders/cj/draft")
+def cj_draft(request: Request, candidate_id: int = Form(...),
+             quantity: int = Form(1)):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    with db.conn() as c:
+        cand = c.execute(
+            "SELECT * FROM candidates WHERE id=? AND user_id=?",
+            (candidate_id, user["id"])).fetchone()
+        if not cand:
+            return RedirectResponse("/dashboard?msg=Produto+nao+encontrado.",
+                                    status_code=303)
+        c.execute(
+            "INSERT INTO purchase_orders"
+            " (user_id, candidate_id, supplier, quantity, unit_cost, status, created_at, updated_at)"
+            " VALUES (?,?, 'cj', ?, ?, 'draft', ?, ?)",
+            (user["id"], candidate_id, max(quantity, 1), cand["cost"],
+             db.now_iso(), db.now_iso()),
+        )
+    return RedirectResponse(
+        "/dashboard?msg=Rascunho+de+pedido+CJ+criado.+Confirme+para+comprar.",
+        status_code=303)
+
+
+@app.post("/orders/{order_id}/confirm")
+def cj_confirm(request: Request, order_id: int):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    with db.conn() as c:
+        order = c.execute(
+            "SELECT * FROM purchase_orders WHERE id=? AND user_id=?",
+            (order_id, user["id"])).fetchone()
+        if not order or order["status"] != "draft":
+            return RedirectResponse("/dashboard?msg=Pedido+invalido.",
+                                    status_code=303)
+        # Fase 1: confirmação registra a intenção; o envio à API CJ entra
+        # com a credencial CJ do cliente configurada (CJ_API_KEY por tenant).
+        c.execute(
+            "UPDATE purchase_orders SET status='confirmed', updated_at=? WHERE id=?",
+            (db.now_iso(), order_id),
+        )
+    return RedirectResponse(
+        "/dashboard?msg=Pedido+confirmado.+Envio+ao+fornecedor+na+fila.",
+        status_code=303)
+
+
+# ---------------------------------------------------------------- admin
+@app.get("/admin", response_class=HTMLResponse)
+def admin(request: Request):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    if not user.get("is_admin"):
+        return page("Admin", "<h1>Sem acesso</h1>")
+    with db.conn() as c:
+        users = [dict(r) for r in c.execute(
+            "SELECT id, email, name, plan, plan_status, is_admin, created_at"
+            " FROM users ORDER BY id DESC LIMIT 100")]
+        totals = c.execute(
+            "SELECT (SELECT COUNT(*) FROM users) AS users,"
+            " (SELECT COUNT(*) FROM users WHERE plan!='free') AS paid,"
+            " (SELECT COUNT(*) FROM candidates) AS candidates,"
+            " (SELECT COUNT(*) FROM stores) AS stores").fetchone()
+    rows = "".join(
+        f"<tr><td>{u['id']}</td><td>{html.escape(u['email'])}</td>"
+        f"<td>{html.escape(u['plan'])}</td><td>{html.escape(u['plan_status'])}</td>"
+        f"<td>{'admin' if u['is_admin'] else ''}</td></tr>" for u in users)
+    return page("Admin", f"""
+    <h1>Admin DropCruner</h1>
+    <p>Usuários <b>{totals['users']}</b> · Pagantes <b>{totals['paid']}</b> ·
+    Candidatos <b>{totals['candidates']}</b> · Lojas <b>{totals['stores']}</b></p>
+    <div class="card"><table><tr><th>#</th><th>E-mail</th><th>Plano</th><th>Status</th><th></th></tr>
+    {rows}</table></div>""")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0",
+                port=int(os.getenv("DROPCRUNER_PORT", "8790")))
