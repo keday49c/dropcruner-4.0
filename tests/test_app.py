@@ -24,7 +24,16 @@ def test_fluxo_comercial_completo():
     # landing + preços aprovados
     home = client.get("/")
     assert home.status_code == 200 and "R$ 39,90" in home.text
-    assert "US$ 19.90" in client.get("/?lang=en").text
+    # GPT-6.3 em destaque logo após o hero, linguagem simples, sem promessa
+    assert "Powered by GPT-6.3" in home.text
+    assert "cérebro do DropCruner" in home.text and "Sem promessa" in home.text
+    assert home.text.index("GPT-6.3") < home.text.index("Como o DropCruner ajuda")
+    home_en = client.get("/?lang=en")
+    assert "US$ 19.90" in home_en.text
+    assert "Powered by GPT-6.3" in home_en.text
+    assert "brain behind DropCruner" in home_en.text
+    assert "No profit" in home_en.text
+    assert home_en.text.index("GPT-6.3") < home_en.text.index("How DropCruner helps")
 
     # cadastro nasce Free mesmo pedindo Pro
     r = client.post("/signup", data={

@@ -114,6 +114,13 @@ table{{display:block;overflow-x:auto}}
 table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px solid var(--line);text-align:left}}
 .badge{{display:inline-block;padding:2px 10px;border-radius:999px;background:#1d2a47;font-size:12px}}
 .hero{{padding:48px 0 28px}}.hero h1{{font-size:clamp(30px,5vw,52px);line-height:1.08;margin:0 0 14px}}
+.brain{{border:1px solid var(--acc);background:linear-gradient(135deg,#1a1440,#0f2e26);border-radius:20px;padding:28px 24px;margin:8px 0 36px}}
+.brain-badge{{display:inline-block;background:var(--acc2);color:#06251d;font-weight:800;font-size:15px;letter-spacing:.4px;padding:7px 16px;border-radius:999px;margin-bottom:14px}}
+.brain h2{{font-size:clamp(26px,4.5vw,40px);line-height:1.12;margin:0 0 12px}}
+.brain h2 span{{color:var(--acc2)}}
+.brain p{{font-size:18px;line-height:1.55;margin:0 0 10px}}
+.brain .brain-points{{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}}
+.brain .brain-points span{{border:1px solid var(--line);background:rgba(11,15,26,.55);border-radius:999px;padding:9px 15px;font-size:15px;font-weight:600}}
 .err{{background:#3a1622;border:1px solid #7a2440;padding:12px;border-radius:10px}}
 .ok{{background:#0f2e26;border:1px solid #1d6b55;padding:12px;border-radius:10px}}
 footer{{border-top:1px solid var(--line);margin-top:48px;padding-top:18px;color:var(--mut);font-size:14px}}
@@ -191,6 +198,20 @@ def home(lang: str = "pt"):
         DropCruner helps you choose better, spend the right amount on each product, and
         stop wasting money on what doesn't sell. You approve every step.</p>
         <p><a class="btn" href="/signup?lang=en">Start free — no card needed</a></p></section>
+        <section class="brain">
+        <span class="brain-badge">Powered by GPT-6.3</span>
+        <h2>Meet the brain behind DropCruner: <span>GPT-6.3</span></h2>
+        <p>DropCruner was built on GPT-6.3 — the intelligence that helps you pick
+        which product to sell, gives each product a simple score, says how much to
+        invest in it, and warns you when it's time to stop spending on what isn't
+        selling.</p>
+        <p class="mut">You stay in control and approve every step. No profit
+        promises: GPT-6.3 helps you decide better, and the results still depend on
+        your product, your traffic, and your operation.</p>
+        <div class="brain-points"><span>Helps pick the product</span>
+        <span>Scores every product</span><span>Says how much to invest</span>
+        <span>Warns you to stop</span></div>
+        </section>
         <h2>How DropCruner helps you</h2>
         <div class="grid">
         <div class="card"><h3>1. Finds products for you</h3>
@@ -224,6 +245,20 @@ def home(lang: str = "pt"):
         O DropCruner ajuda você a escolher melhor, investir o valor certo em cada produto
         e parar de gastar no que não vende. Você aprova cada passo.</p>
         <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></section>
+        <section class="brain">
+        <span class="brain-badge">Powered by GPT-6.3</span>
+        <h2>Conheça o cérebro do DropCruner: <span>GPT-6.3</span></h2>
+        <p>O DropCruner foi construído sobre o GPT-6.3 — a inteligência que ajuda
+        você a escolher qual produto vender, dá uma nota simples pra cada produto,
+        diz quanto investir nele e avisa quando é hora de parar de gastar no que
+        não vende.</p>
+        <p class="mut">Você continua no comando e aprova cada passo. Sem promessa
+        de lucro: o GPT-6.3 ajuda você a decidir melhor, e o resultado continua
+        dependendo do produto, do tráfego e da sua operação.</p>
+        <div class="brain-points"><span>Ajuda a escolher o produto</span>
+        <span>Dá a nota de cada produto</span><span>Diz quanto investir</span>
+        <span>Avisa pra parar</span></div>
+        </section>
         <h2>Como o DropCruner ajuda você</h2>
         <div class="grid">
         <div class="card"><h3>1. Acha produto pra você</h3>
