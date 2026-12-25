@@ -314,3 +314,4 @@ pra você testar" com faixa de custo/preço/entrega, nunca dado real.
 Campos técnicos (buscas, interesse, concorrência, prazo) saíram da
 tela principal e ficam em "Quero ajustar os números", fechado —
 preencher é opcional e marca "números ajustados por você".
+Simulador grátis (3 testes, sem cadastro): https://dropcruner.lamayoai.com/simulador
