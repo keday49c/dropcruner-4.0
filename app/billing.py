@@ -19,6 +19,15 @@ Idempotência: cada evento entra uma única vez no billing_ledger
 (UNIQUE provider+event_id); repetição responde duplicate sem reaplicar.
 Cancelamento confirmado volta o usuário para Free. Toda ativação,
 cancelamento e evento ignorado fica gravado no ledger.
+
+Checkout ligado à conta: com credencial própria no ambiente
+(DROPCRUNER_MP_ACCESS_TOKEN no PT; DROPCRUNER_STRIPE_SECRET_KEY ou
+STRIPE_SECRET_KEY no EN), o checkout é criado por usuário via API —
+MP com external_reference "dc:<user_id>:<plan>", Stripe com
+client_reference_id e metadata user_id/plan. O webhook prioriza essa
+referência para ativar a conta certa mesmo se o e-mail de quem pagou
+for diferente do cadastro; e-mail é só fallback. Sem credencial, o
+checkout usa os links estáticos CHECKOUT_* (comportamento anterior).
 """
 
 import hashlib
@@ -27,6 +36,7 @@ import json
 import logging
 import os
 import time
+import urllib.parse
 import urllib.request
 
 from app import db
@@ -77,7 +87,7 @@ def _plan_by_mp_plan_id(plan_id):
 
 
 def _email_from_reference(ref):
-    """external_reference pode vir como 'email' ou 'email|plan'."""
+    """external_reference legado pode vir como 'email' ou 'email|plan'."""
     if not ref or "@" not in str(ref):
         return "", ""
     parts = str(ref).split("|")
@@ -86,7 +96,50 @@ def _email_from_reference(ref):
     return (email if "@" in email else ""), (plan if plan in PLANS else "")
 
 
-def _find_user(c, email, provider, external_id):
+def account_reference(user_id, plan) -> str:
+    """Referência que amarra o pagamento à conta: 'dc:<user_id>:<plan>'."""
+    return f"dc:{int(user_id)}:{plan}"
+
+
+def _user_from_reference(ref):
+    """'dc:<user_id>:<plan>' -> (user_id, plan); qualquer outra coisa
+    -> (None, ''). Referência malformada nunca vira conta."""
+    if not ref:
+        return None, ""
+    parts = str(ref).strip().split(":")
+    if len(parts) != 3 or parts[0] != "dc" or not parts[1].isdigit():
+        return None, ""
+    plan = parts[2].strip().lower()
+    return int(parts[1]), (plan if plan in PLANS else "")
+
+
+def _coerce_user_id(value):
+    """metadata/client_reference_id -> int positivo ou None."""
+    try:
+        uid = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return uid if uid > 0 else None
+
+
+def mp_plan_id_for(plan) -> str:
+    """ID do plano de assinatura MP do plano DropCruner (ambiente vence)."""
+    env = os.getenv(f"MP_PLAN_ID_{plan.upper()}", "")
+    if env:
+        return env
+    for plan_id, key in DEFAULT_MP_PLAN_IDS.items():
+        if key == plan:
+            return plan_id
+    return ""
+
+
+def _find_user(c, email, provider, external_id, user_id=None):
+    if user_id:
+        # Referência de conta manda: ativa exatamente essa conta, mesmo
+        # com e-mail pagador diferente. Se a conta não existe, NÃO cai
+        # para o e-mail — referência errada não ativa conta errada.
+        return c.execute("SELECT id, plan FROM users WHERE id=?",
+                         (user_id,)).fetchone()
     if email:
         row = c.execute("SELECT id, plan FROM users WHERE email=?",
                         (email.strip().lower(),)).fetchone()
@@ -104,7 +157,8 @@ def _find_user(c, email, provider, external_id):
 
 
 def _record_and_apply(provider, event_id, action, email, plan,
-                      external_id, amount_cents, currency, raw_status):
+                      external_id, amount_cents, currency, raw_status,
+                      user_id=None):
     """Grava no ledger e aplica. Retorna (http_status, payload_dict)."""
     with db.conn() as c:
         seen = c.execute(
@@ -115,7 +169,7 @@ def _record_and_apply(provider, event_id, action, email, plan,
                          "activated": False}
         user = None
         if action in ("activate", "cancel"):
-            user = _find_user(c, email, provider, external_id)
+            user = _find_user(c, email, provider, external_id, user_id)
             if not user:
                 # Sem ledger: o provedor pode reenviar depois que a conta
                 # existir / o e-mail casar.
@@ -178,10 +232,18 @@ def _stripe_event(data):
     etype = data.get("type", "")
     obj = (data.get("data") or {}).get("object") or {}
     meta = obj.get("metadata") or {}
+    sub_meta = ((obj.get("subscription_details") or {}).get("metadata")
+                or {})
     email = (obj.get("customer_email")
              or (obj.get("customer_details") or {}).get("email")
              or meta.get("email") or "")
+    # Conta certa vem da referência do checkout, não do e-mail pagador.
+    user_id = (_coerce_user_id(obj.get("client_reference_id"))
+               or _coerce_user_id(meta.get("user_id"))
+               or _coerce_user_id(sub_meta.get("user_id")))
     plan = meta.get("plan", "") if meta.get("plan") in PLANS else ""
+    if not plan and sub_meta.get("plan") in PLANS:
+        plan = sub_meta["plan"]
     external_id = obj.get("subscription") or obj.get("id") or ""
     amount = obj.get("amount_total", obj.get("amount_paid"))
     currency = obj.get("currency", "")
@@ -191,24 +253,27 @@ def _stripe_event(data):
     if etype == "checkout.session.completed":
         if obj.get("payment_status") != "paid":
             return ("ignore", email, plan, external_id, amount, currency,
-                    obj.get("payment_status", ""))
+                    obj.get("payment_status", ""), user_id)
         if not plan:
             return None
         return ("activate", email, plan, external_id, amount, currency,
-                "paid")
+                "paid", user_id)
     if etype == "invoice.paid":
         if not plan:
             return None
         return ("activate", email, plan, external_id, amount, currency,
-                "paid")
+                "paid", user_id)
     if etype in ("customer.subscription.deleted",
                  "customer.subscription.updated"):
         status = obj.get("status", "")
         if etype.endswith("deleted") or status in ("canceled", "unpaid"):
             return ("cancel", email, plan,
-                    obj.get("id") or external_id, amount, currency, status)
-        return ("ignore", email, plan, external_id, amount, currency, status)
-    return ("ignore", email, plan, external_id, amount, currency, etype)
+                    obj.get("id") or external_id, amount, currency, status,
+                    user_id)
+        return ("ignore", email, plan, external_id, amount, currency, status,
+                user_id)
+    return ("ignore", email, plan, external_id, amount, currency, etype,
+            user_id)
 
 
 # ------------------------------------------------------------ Mercado Pago
@@ -238,9 +303,13 @@ def _mp_normalize(obj, fallback_status=""):
     """Objeto preapproval/pagamento MP -> tupla de ação ou None."""
     status = (obj.get("status") or fallback_status or "").lower()
     plan = _plan_by_mp_plan_id(obj.get("preapproval_plan_id")) or ""
-    ref_email, ref_plan = _email_from_reference(obj.get("external_reference"))
+    # Conta certa vem do external_reference do checkout ligado à conta;
+    # payer_email pode ser outro e-mail e vira só fallback.
+    user_id, ref_plan = _user_from_reference(obj.get("external_reference"))
+    ref_email, legacy_plan = _email_from_reference(
+        obj.get("external_reference"))
     email = (obj.get("payer_email") or obj.get("email") or ref_email or "")
-    plan = plan or ref_plan
+    plan = plan or ref_plan or legacy_plan
     amount = obj.get("transaction_amount")
     currency = obj.get("currency_id", "BRL")
     amount_cents = round(amount * 100) if isinstance(amount, (int, float)) \
@@ -252,12 +321,109 @@ def _mp_normalize(obj, fallback_status=""):
         if not plan:
             return None
         return ("activate", email, plan, external_id, amount_cents,
-                currency, status)
+                currency, status, user_id)
     if status in ("cancelled", "canceled"):
         return ("cancel", email, plan, external_id, amount_cents,
-                currency, status)
+                currency, status, user_id)
     return ("ignore", email, plan, external_id, amount_cents, currency,
-            status)
+            status, user_id)
+
+
+# ------------------------------------------------- checkout ligado à conta
+class CheckoutError(Exception):
+    """Falha ao criar o checkout no provedor. A tela mostra mensagem
+    simples; detalhe fica só no log interno, sem segredo."""
+
+
+def _mp_api_post(path, token, payload):
+    req = urllib.request.Request(
+        f"https://api.mercadopago.com{path}",
+        data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _stripe_api_post(path, secret, form):
+    req = urllib.request.Request(
+        f"https://api.stripe.com{path}",
+        data=urllib.parse.urlencode(form).encode("utf-8"), method="POST",
+        headers={"Authorization": f"Bearer {secret}",
+                 "Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def create_account_checkout(user, plan, lang, base_url):
+    """Cria checkout amarrado à conta. Retorna (url, external_id,
+    provider) ou None quando não há credencial no ambiente (aí o
+    chamador usa o link estático CHECKOUT_*). Levanta CheckoutError
+    se o provedor recusar — nunca vaza detalhe nem segredo."""
+    base = (base_url or "").rstrip("/")
+    if lang == "en":
+        secret = (os.getenv("DROPCRUNER_STRIPE_SECRET_KEY", "")
+                  or os.getenv("STRIPE_SECRET_KEY", ""))
+        if not secret:
+            return None
+        form = {
+            "mode": "subscription",
+            "customer_email": user["email"],
+            "client_reference_id": str(user["id"]),
+            "metadata[user_id]": str(user["id"]),
+            "metadata[plan]": plan,
+            "subscription_data[metadata][user_id]": str(user["id"]),
+            "subscription_data[metadata][plan]": plan,
+            "success_url": f"{base}/billing/return?lang=en",
+            "cancel_url": f"{base}/pricing?lang=en",
+            "line_items[0][quantity]": "1",
+        }
+        price_id = os.getenv(f"STRIPE_PRICE_{plan.upper()}", "")
+        if price_id:
+            form["line_items[0][price]"] = price_id
+        else:
+            form.update({
+                "line_items[0][price_data][currency]": "usd",
+                "line_items[0][price_data][unit_amount]":
+                    str(round(PLANS[plan]["price_usd"] * 100)),
+                "line_items[0][price_data][recurring][interval]": "month",
+                "line_items[0][price_data][product_data][name]":
+                    f"DropCruner {PLANS[plan]['name']}",
+            })
+        try:
+            session = _stripe_api_post("/v1/checkout/sessions", secret, form)
+        except Exception:
+            log.exception("falha ao criar checkout Stripe p/ usuário %s",
+                          user["id"])
+            raise CheckoutError("stripe checkout failed") from None
+        url = session.get("url") or ""
+        if not url:
+            log.warning("checkout Stripe sem url p/ usuário %s", user["id"])
+            raise CheckoutError("stripe checkout without url")
+        return url, str(session.get("id") or ""), "stripe"
+
+    token = os.getenv("DROPCRUNER_MP_ACCESS_TOKEN", "")
+    if not token:
+        return None
+    payload = {
+        "preapproval_plan_id": mp_plan_id_for(plan),
+        "payer_email": user["email"],
+        "external_reference": account_reference(user["id"], plan),
+        "back_url": f"{base}/billing/return",
+        "reason": f"DropCruner {PLANS[plan]['name']}",
+    }
+    try:
+        pre = _mp_api_post("/preapproval", token, payload)
+    except Exception:
+        log.exception("falha ao criar assinatura MP p/ usuário %s",
+                      user["id"])
+        raise CheckoutError("mercadopago checkout failed") from None
+    url = pre.get("init_point") or pre.get("sandbox_init_point") or ""
+    if not url:
+        log.warning("assinatura MP sem init_point p/ usuário %s",
+                    user["id"])
+        raise CheckoutError("mercadopago checkout without url")
+    return url, str(pre.get("id") or ""), "mercadopago"
 
 
 # ------------------------------------------------------------------ entrada
@@ -343,6 +509,12 @@ def handle_webhook(raw_body: bytes, headers):
     status = str(data.get("status", "")).lower()
     plan = data.get("plan", "")
     email = (data.get("email") or "").strip().lower()
+    ref_user_id, ref_plan = _user_from_reference(
+        data.get("external_reference"))
+    user_id = (_coerce_user_id(data.get("user_id"))
+               or _coerce_user_id(data.get("client_reference_id"))
+               or ref_user_id)
+    plan = plan or ref_plan
     provider = data.get("provider") or "mercadopago"
     external_id = str(data.get("external_id") or "")
     event_id = str(data.get("event_id") or
@@ -351,9 +523,11 @@ def handle_webhook(raw_body: bytes, headers):
         if plan not in PLANS or plan == "free":
             return 400, {"error": "unknown plan"}
         return _record_and_apply(provider, event_id, "activate", email,
-                                 plan, external_id, None, "", status)
+                                 plan, external_id, None, "", status,
+                                 user_id)
     if status in ("cancelled", "canceled"):
         return _record_and_apply(provider, event_id, "cancel", email,
-                                 plan, external_id, None, "", status)
+                                 plan, external_id, None, "", status,
+                                 user_id)
     return _record_and_apply(provider, event_id, "ignore", email, plan,
-                             external_id, None, "", status)
+                             external_id, None, "", status, user_id)

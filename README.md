@@ -222,3 +222,17 @@ o header `X-DropCruner-Billing-Secret`. Eventos são idempotentes
 volta para Free e tudo fica no ledger. Dashboard em linguagem simples
 (nota do produto, lucro e prejuízo, verificações automáticas) PT/EN pelo
 idioma do usuário. Testes: `python tests/test_billing.py`.
+
+Checkout ligado à conta: com credencial própria no ambiente
+(`DROPCRUNER_MP_ACCESS_TOKEN` no PT; `DROPCRUNER_STRIPE_SECRET_KEY` ou
+`STRIPE_SECRET_KEY` no EN), `/billing/checkout` cria a assinatura por
+usuário via API — MP com `external_reference=dc:<user_id>:<plan>` e
+`payer_email` do cadastro; Stripe Checkout Session `mode=subscription`
+com `client_reference_id`, metadata `user_id`/`plan` (também em
+`subscription_data`), `customer_email`, sucesso em `/billing/return` e
+cancelamento em `/pricing`. O webhook prioriza essa referência e ativa
+a conta certa mesmo se o e-mail de quem pagou for diferente do cadastro;
+e-mail vira fallback e referência de conta inexistente não ativa outra
+conta. Sem credencial, o checkout mantém os links estáticos
+`CHECKOUT_*`. Erro do provedor mostra mensagem simples, sem detalhe nem
+segredo. Testes com APIs mockadas: `python tests/test_checkout.py`.

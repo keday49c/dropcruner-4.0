@@ -834,14 +834,52 @@ def billing_checkout(request: Request, plan: str = "starter"):
     if plan not in PLANS or plan == "free":
         return RedirectResponse("/pricing", status_code=303)
     lang = user.get("lang") or "pt"
-    url = checkout_url(plan, lang)
     provider = "stripe" if lang == "en" else "mercadopago"
     with db.conn() as c:
-        c.execute(
+        cur = c.execute(
             "INSERT INTO subscriptions (user_id, plan, provider, status, created_at, updated_at)"
             " VALUES (?,?,?,'pending',?,?)",
             (user["id"], plan, provider, db.now_iso(), db.now_iso()),
         )
+        pending_id = cur.lastrowid
+    # Checkout ligado à conta quando há credencial própria no ambiente:
+    # o pagamento carrega a referência da conta e ativa a conta certa
+    # mesmo se o e-mail de quem paga for diferente do cadastro.
+    from app import billing as billing_mod
+    base_url = (os.getenv("DROPCRUNER_BASE_URL", "")
+                or str(request.base_url))
+    try:
+        created = billing_mod.create_account_checkout(
+            user, plan, lang, base_url)
+    except billing_mod.CheckoutError:
+        if lang == "en":
+            title, msg = "Checkout", (
+                "We couldn't open the payment page right now. Please try "
+                "again in a few minutes — nothing was charged.")
+        else:
+            title, msg = "Pagamento", (
+                "Não conseguimos abrir a página de pagamento agora. "
+                "Tente de novo em alguns minutos — nenhum valor foi "
+                "cobrado.")
+        return page(title, f"""
+    <h1>{title} {PLANS[plan]['name']}</h1>
+    <p class="mut">{msg}</p>
+    <p><a class="btn" href="/billing/checkout?plan={plan}">{
+        "Try again" if lang == "en" else "Tentar de novo"}</a>
+    <a href="/dashboard">{
+        "Back to my dashboard" if lang == "en" else "Voltar ao painel"
+    }</a></p>""", lang)
+    if created:
+        url, external_id, _provider = created
+        if external_id:
+            with db.conn() as c:
+                c.execute(
+                    "UPDATE subscriptions SET external_id=?, updated_at=?"
+                    " WHERE id=?",
+                    (external_id, db.now_iso(), pending_id))
+        return RedirectResponse(url, status_code=303)
+    # Sem credencial: link estático configurado por ambiente (fallback).
+    url = checkout_url(plan, lang)
     if url:
         return RedirectResponse(url, status_code=303)
     return page("Checkout", f"""
