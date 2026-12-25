@@ -192,17 +192,23 @@ python tests/test_app.py   # fluxo comercial ponta a ponta
 python tests/test_bugfixes.py
 ```
 
-Produção exige `DROPCRUNER_SECRET`, `DROPCRUNER_ENCRYPTION_KEY` (Fernet),
-`DROPCRUNER_ADMIN_EMAIL`, `DROPCRUNER_BILLING_WEBHOOK_SECRET`,
-`DROPCRUNER_SECURE_COOKIE=1` atrás de HTTPS e os links `CHECKOUT_*`.
+Produção exige `DROPCRUNER_SECRET`, `DROPCRUNER_ENCRYPTION_KEY` (Fernet;
+sem ela, token Shopify é recusado — fail-closed),
+`DROPCRUNER_BILLING_WEBHOOK_SECRET` e os links `CHECKOUT_*` (só https).
+Cookie Secure é ligado por padrão (`DROPCRUNER_SECURE_COOKIE=0` só em
+dev local http). Cadastro nunca concede admin: a conta admin existente
+permanece no banco e promover outra é ato manual. Atrás do Caddy, o IP
+real é o último item do `X-Forwarded-For`
+(`DROPCRUNER_TRUSTED_PROXY_HOPS=1`; sem proxy, `0`).
 
 Conta: telas premium com selo GPT-6.3, e-mail preservado após erro e
 erros específicos e humanos — login com e-mail sem conta diz "Não achamos
 conta com esse e-mail" e oferece criar conta com o e-mail preenchido;
 senha errada diz "Essa conta existe, mas a senha não confere" e oferece
 "Esqueci minha senha"; cadastro com e-mail existente leva pro login
-preenchido. Senha mínima de 8 caracteres validada no servidor, logout por
-GET e POST, recuperação em `/forgot` + `/reset` (token de 1 hora guardado
+preenchido. Senha de 8 a 128 caracteres validada no servidor, logout só por
+POST (anti-CSRF, com checagem de Origin/Sec-Fetch-Site em POST
+logado), rate limit em login/cadastro/recuperação, recuperação em `/forgot` + `/reset` (token de 1 hora guardado
 como hash, uso único, troca derruba sessões antigas). O e-mail de
 redefinição só sai com SMTP configurado por ambiente
 (`DROPCRUNER_SMTP_HOST/PORT/USER/PASSWORD/FROM` + `DROPCRUNER_BASE_URL`);
@@ -314,4 +320,20 @@ pra você testar" com faixa de custo/preço/entrega, nunca dado real.
 Campos técnicos (buscas, interesse, concorrência, prazo) saíram da
 tela principal e ficam em "Quero ajustar os números", fechado —
 preencher é opcional e marca "números ajustados por você".
-Simulador grátis (3 testes, sem cadastro): https://dropcruner.lamayoai.com/simulador
+
+Economia unitária e cenários (premium GPT-6.3, enxuto no monolito):
+cada resultado mostra quanto sobra por venda (preço menos custo,
+frete, taxas, impostos e reserva de devolução, em Decimal —
+`app/economics.py`), quanto pode pagar por cliente sem perder
+(CPA de equilíbrio) e, com CPC, a conversão mínima pra empatar.
+Premissas são estimadas e rotuladas, ajustáveis em "Quero ajustar
+os números"; contribuição <= 0 é inviável e não gera recomendação.
+Cenários Monte Carlo com semente fixa (`app/simulation.py`) mostram
+mediana e faixa p5-p95 sob as premissas — frequência simulada,
+nunca probabilidade de lucro; a nota 0-100 também não é porcentagem
+de chance. Cada análise da conta grava snapshot no
+`decision_ledger` (premissas, nota, veredito, orçamento, fonte,
+qualidade dos dados e versão do motor) e aparece no histórico do
+dashboard. Produto pode ser arquivado pra liberar quota de ativos
+sem apagar histórico. Testes: `python tests/test_economics.py` e
+`python tests/test_security.py`.
