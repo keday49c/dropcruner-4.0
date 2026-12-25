@@ -45,3 +45,11 @@ htmlcov/
 
 # mypy
 .mypy_cache/
+
+# Dados locais e segredos (nunca no repo)
+data/
+*.db
+*.db-wal
+*.db-shm
+.env.*
+!.env.example
