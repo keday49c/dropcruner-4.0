@@ -34,15 +34,33 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+class EncryptionNotConfigured(Exception):
+    """Sem DROPCRUNER_ENCRYPTION_KEY válida, nenhum segredo de
+    cliente é gravado (fail-closed). Nunca derivamos chave de outro
+    segredo nem guardamos token em claro."""
+
+
+def encryption_configured() -> bool:
+    key = os.getenv("DROPCRUNER_ENCRYPTION_KEY", "")
+    if not key:
+        return False
+    try:
+        Fernet(key.encode())
+    except Exception:
+        return False
+    return True
+
+
 def _fernet() -> Fernet:
     key = os.getenv("DROPCRUNER_ENCRYPTION_KEY", "")
-    if key:
+    if not key:
+        raise EncryptionNotConfigured(
+            "DROPCRUNER_ENCRYPTION_KEY não configurada")
+    try:
         return Fernet(key.encode())
-    # Dev/beta sem chave configurada: deriva de segredo local. Em produção
-    # DROPCRUNER_ENCRYPTION_KEY é obrigatória (ver README da Fase 1).
-    secret = os.getenv("DROPCRUNER_SECRET", "dropcruner-dev-secret-change-me")
-    derived = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
-    return Fernet(derived)
+    except Exception:
+        raise EncryptionNotConfigured(
+            "DROPCRUNER_ENCRYPTION_KEY inválida") from None
 
 
 def encrypt_secret(value: str) -> str:
@@ -55,3 +73,15 @@ def decrypt_secret(value: str) -> str:
     if not value:
         return ""
     return _fernet().decrypt(value.encode()).decode()
+
+
+_DUMMY_HASH = None
+
+
+def dummy_password_hash() -> str:
+    """Hash descartável p/ login sem conta gastar o mesmo tempo de
+    verificação de uma conta real (não vaza existência por timing)."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_urlsafe(24))
+    return _DUMMY_HASH

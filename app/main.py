@@ -11,32 +11,154 @@ Sem promessa de lucro em nenhuma tela: automação, análise e gestão de risco.
 """
 
 import html
+import ipaddress
 import logging
 import os
+import re
 import smtplib
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
+)
 
 from app import db
+from app.flow import money as _flow_money
 from app.plans import PLANS, plan_of
 from app.security import (
-    encrypt_secret, hash_password, new_session_token, token_hash,
+    EncryptionNotConfigured, dummy_password_hash, encrypt_secret,
+    encryption_configured, hash_password, new_session_token, token_hash,
     verify_password,
 )
 
-app = FastAPI(title="DropCruner", version="5.0.0-beta")
+# Sem /docs, /redoc nem /openapi.json em produção.
+app = FastAPI(title="DropCruner", version="5.0.0-beta",
+              docs_url=None, redoc_url=None, openapi_url=None)
 db.init_db()
 
 log = logging.getLogger("dropcruner.app")
 
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "usaesuporte@gmail.com")
 MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_LEN = 128
 RESET_TOKEN_TTL_HOURS = 1
+
+
+def secure_cookie() -> bool:
+    """Cookie Secure ligado por padrão; só desliga com env explícita
+    de desenvolvimento (DROPCRUNER_SECURE_COOKIE=0)."""
+    return os.getenv("DROPCRUNER_SECURE_COOKIE", "1").strip().lower() \
+        not in ("0", "false", "no", "off")
+
+
+def money(lang: str, value) -> str:
+    """Moeda pelo idioma em toda a tela: PT R$, EN US$."""
+    return _flow_money(lang, float(value or 0))
+
+
+def client_ip(request: Request) -> str:
+    """IP do visitante atrás do Caddy (1 salto de proxy confiável).
+
+    O Caddy acrescenta o IP real no FIM do X-Forwarded-For; o
+    primeiro item pode ser forjado pelo visitante, então nunca
+    confiamos nele. DROPCRUNER_TRUSTED_PROXY_HOPS=0 ignora o
+    header (sem proxy); valor maior p/ mais saltos confiáveis.
+    """
+    try:
+        hops = int(os.getenv("DROPCRUNER_TRUSTED_PROXY_HOPS", "1"))
+    except ValueError:
+        hops = 1
+    if hops > 0:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        parts = [x.strip() for x in forwarded.split(",") if x.strip()]
+        if parts:
+            candidate = parts[-hops] if len(parts) >= hops else parts[0]
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+    return request.client.host if request.client else "desconhecido"
+
+
+# ------------------------------------------------------------ rate limit
+# Em memória, por chave (ação+IP+e-mail), com poda: timestamps velhos
+# e chaves vazias saem a cada uso; o dict nunca cresce sem limite.
+_rate_hits: dict = {}
+RATE_LIMITS = {  # ação: (máx. tentativas, janela em segundos)
+    "login": (15, 15 * 60),
+    "signup": (10, 3600),
+    "forgot": (5, 3600),
+    "reset": (10, 3600),
+}
+
+
+def _prune_rate(now: float):
+    for key in list(_rate_hits):
+        window = RATE_LIMITS.get(key[0], (0, 3600))[1]
+        hits = [t for t in _rate_hits[key] if now - t < window]
+        if hits:
+            _rate_hits[key] = hits
+        else:
+            del _rate_hits[key]
+
+
+def rate_limited(action: str, request: Request, identity: str) -> bool:
+    """True se estourou; senão registra a tentativa e libera."""
+    limit, window = RATE_LIMITS[action]
+    now = time.time()
+    _prune_rate(now)
+    key = (action, client_ip(request), (identity or "").strip().lower())
+    hits = _rate_hits.setdefault(key, [])
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    return False
+
+
+RATE_LIMIT_MSG = (
+    "Muitas tentativas seguidas. Espere alguns minutos e tente de "
+    "novo.")
+
+
+# ------------------------------------------------- headers + CSRF
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    # CSRF: POST autenticado com Origin/Sec-Fetch-Site divergente é
+    # bloqueado. Sem header (cliente antigo/teste), não bloqueia;
+    # webhook do provedor não tem cookie de sessão e não é afetado.
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and \
+            request.cookies.get("dc_session"):
+        fetch_site = request.headers.get("sec-fetch-site", "").lower()
+        origin = request.headers.get("origin", "")
+        blocked = fetch_site == "cross-site"
+        if origin:
+            origin_host = urlparse(origin).netloc.lower()
+            host = request.headers.get("host", "").lower()
+            if origin_host and host and origin_host != host:
+                blocked = True
+        if blocked:
+            return JSONResponse(
+                {"error": "origem não permitida"}, status_code=403)
+    response = await call_next(request)
+    response.headers["Strict-Transport-Security"] = \
+        "max-age=31536000; includeSubDomains"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'unsafe-inline'; "
+        "script-src 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; form-action 'self'; base-uri 'self'; "
+        "frame-ancestors 'none'; object-src 'none'")
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = \
+        "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = \
+        "camera=(), microphone=(), geolocation=()"
+    return response
 
 
 # ---------------------------------------------------------------- utils
@@ -73,16 +195,67 @@ def start_session(user_id: int) -> RedirectResponse:
     resp.set_cookie(
         "dc_session", token, httponly=True, samesite="lax",
         max_age=30 * 24 * 3600,
-        secure=os.getenv("DROPCRUNER_SECURE_COOKIE", "0") == "1",
+        secure=secure_cookie(),
     )
     return resp
 
 
-def page(title: str, body: str, lang: str = "pt") -> HTMLResponse:
+NAV_STRINGS = {
+    "pt": {"sim": "Simulador grátis", "plans": "Planos",
+           "login": "Entrar", "start": "Começar grátis",
+           "panel": "Painel", "logout": "Sair",
+           "footer": "DropCruner — ajuda você a escolher o produto "
+                     "certo, investir o valor certo e parar de "
+                     "gastar no que não vende. Sem promessa de "
+                     "lucro: resultado depende de produto, tráfego "
+                     "e operação.",
+           "support": "Suporte", "terms": "Termos",
+           "privacy": "Privacidade"},
+    "en": {"sim": "Free simulator", "plans": "Plans",
+           "login": "Log in", "start": "Start free",
+           "panel": "Dashboard", "logout": "Log out",
+           "footer": "DropCruner — helps you pick the right product, "
+                     "invest the right amount, and stop spending on "
+                     "what doesn't sell. No profit promises: results "
+                     "depend on product, traffic, and operation.",
+           "support": "Support", "terms": "Terms",
+           "privacy": "Privacy"},
+}
+
+FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+    "<rect width='64' height='64' rx='14' fill='#0b0f1a'/>"
+    "<text x='32' y='44' font-size='34' font-family='sans-serif' "
+    "font-weight='800' fill='#00d4a6' text-anchor='middle'>D</text>"
+    "</svg>")
+
+
+def page(title: str, body: str, lang: str = "pt",
+         user: dict | None = None) -> HTMLResponse:
+    lang = "en" if lang == "en" else "pt"
+    t = NAV_STRINGS[lang]
+    # Título da aba sem duplicar a marca.
+    full_title = title if "DropCruner" in title \
+        else f"{title} — DropCruner"
+    if user:
+        account_links = (
+            f'<a href="/dashboard">{t["panel"]}</a>'
+            f'<form method="post" action="/logout" '
+            f'style="display:inline">'
+            f'<button type="submit" class="nav-btn">{t["logout"]}'
+            f'</button></form>')
+    else:
+        signup_href = "/signup?lang=en" if lang == "en" else "/signup"
+        account_links = (
+            f'<a href="/login">{t["login"]}</a>'
+            f'<a class="btn" href="{signup_href}">{t["start"]}</a>')
+    sim_href = "/simulator" if lang == "en" else "/simulador"
+    plans_href = "/pricing?lang=en" if lang == "en" else "/pricing"
     return HTMLResponse(f"""<!doctype html>
 <html lang="{'en' if lang == 'en' else 'pt-BR'}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)} — DropCruner</title>
+<title>{html.escape(full_title)}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root{{--bg:#0b0f1a;--card:#141b2e;--line:#24304d;--txt:#eef2ff;--mut:#9fb0d0;--acc:#7c5cff;--acc2:#00d4a6}}
 *{{box-sizing:border-box}}body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(900px 500px at 85% -10%,#2a1b5e 0,transparent 60%),radial-gradient(800px 480px at -10% 0,#06392e 0,transparent 55%),var(--bg);color:var(--txt);line-height:1.5}}
@@ -90,6 +263,7 @@ def page(title: str, body: str, lang: str = "pt") -> HTMLResponse:
 nav{{display:flex;flex-wrap:wrap;gap:10px 16px;justify-content:space-between;align-items:center;padding:14px 0}}
 .nav-links{{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}}
 .nav-links a{{display:inline-flex;align-items:center;min-height:44px}}
+.nav-btn{{background:none;border:0;color:var(--acc2);font:inherit;cursor:pointer;min-height:44px;padding:0}}
 .logo{{font-weight:800;font-size:22px;letter-spacing:.3px}}.logo span{{color:var(--acc2)}}
 a{{color:var(--acc2);text-decoration:none}}a:hover{{text-decoration:underline}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}}
@@ -156,8 +330,8 @@ footer{{border-top:1px solid var(--line);margin-top:48px;padding-top:18px;color:
 </style></head><body><div class="wrap">
 <nav><div class="logo">Drop<span>Cruner</span></div>
 <div class="nav-links"><a href="/?lang=pt">PT</a><a href="/?lang=en">EN</a>
-<a href="/simulador">Simulador grátis</a><a href="/pricing">Planos</a><a href="/login">Entrar</a>
-<a class="btn" href="/signup">Começar grátis</a></div></nav>
+<a href="{sim_href}">{t['sim']}</a><a href="{plans_href}">{t['plans']}</a>
+{account_links}</div></nav>
 {body}
 <script>
 document.querySelectorAll('.pw-toggle').forEach(function(b){{
@@ -170,14 +344,12 @@ document.querySelectorAll('.pw-toggle').forEach(function(b){{
   }});
 }});
 </script>
-<footer>DropCruner — ajuda você a escolher o produto certo, investir o valor
-certo e parar de gastar no que não vende. Sem promessa de lucro: resultado
-depende de produto, tráfego e operação. Suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> ·
-<a href="/terms">Termos</a> · <a href="/privacy">Privacidade</a></footer>
+<footer>{t['footer']} {t['support']}: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> ·
+<a href="/terms?lang={lang}">{t['terms']}</a> · <a href="/privacy?lang={lang}">{t['privacy']}</a></footer>
 </div></body></html>""")
 
 
-def plan_cards(lang: str) -> str:
+def plan_cards(lang: str, user: dict | None = None) -> str:
     cards = []
     for key, p in PLANS.items():
         if lang == "en":
@@ -202,23 +374,51 @@ def plan_cards(lang: str) -> str:
                 f"Verificações automáticas: {cycles.get(p['agent_cycles'], p['agent_cycles'])}"
             )
             cta = "Começar grátis" if key == "free" else "Assinar"
+        if user and key != "free":
+            href = f"/billing/checkout?plan={key}"
+        elif user:
+            href = "/dashboard"
+        else:
+            href = f"/signup?plan={key}&lang={lang}"
         cards.append(
             f'<div class="card"><h3>{p["name"]}</h3>'
             f'<div class="price">{price}<span class="mut" style="font-size:15px">{per}</span></div>'
             f'<p class="mut">{feats}</p>'
-            f'<a class="btn" href="/signup?plan={key}&lang={lang}">{cta}</a></div>'
+            f'<a class="btn" href="{href}">{cta}</a></div>'
         )
     return '<div class="grid">' + "".join(cards) + "</div>"
 
 
 # ---------------------------------------------------------------- público
+@app.get("/favicon.svg")
+def favicon():
+    from fastapi.responses import Response
+    return Response(FAVICON_SVG, media_type="image/svg+xml")
+
+
+@app.get("/favicon.ico")
+def favicon_ico():
+    from fastapi.responses import Response
+    return Response(FAVICON_SVG, media_type="image/svg+xml")
+
+
+@app.get("/robots.txt")
+def robots():
+    return PlainTextResponse(
+        "User-agent: *\nAllow: /\n"
+        "Disallow: /dashboard\nDisallow: /admin\n"
+        "Disallow: /billing/\nDisallow: /orders/\n"
+        "Disallow: /analyze\nDisallow: /logout\n")
+
+
 @app.get("/health")
 def health():
     return {"status": "healthy", "service": "dropcruner-comercial", "version": "5.0.0-beta"}
 
 
 @app.get("/", response_class=HTMLResponse)
-def home(lang: str = "pt"):
+def home(request: Request, lang: str = "pt"):
+    user = current_user(request)
     if lang == "en":
         body = f"""
         <section class="hero"><h1>Stop guessing which product to sell.</h1>
@@ -267,7 +467,7 @@ def home(lang: str = "pt"):
         to put in, or <b>when to quit</b>. That decision is exactly what DropCruner does —
         think of it as the brain that picks your bets while your other tools do the heavy lifting.</p>
         <p><a class="btn" href="/signup?lang=en">Start free — no card needed</a></p></div>
-        <h2>Plans</h2>{plan_cards('en')}"""
+        <h2>Plans</h2>{plan_cards('en', user)}"""
     else:
         body = f"""
         <section class="hero"><h1>Pare de adivinhar qual produto vender.</h1>
@@ -317,8 +517,10 @@ def home(lang: str = "pt"):
         o DropCruner faz — pense nele como o cérebro que escolhe suas apostas enquanto as
         outras ferramentas fazem o trabalho pesado.</p>
         <p><a class="btn" href="/signup">Começar grátis — sem cartão</a></p></div>
-        <h2>Planos</h2>{plan_cards('pt')}"""
-    return page("DropCruner", body, lang)
+        <h2>Planos</h2>{plan_cards('pt', user)}"""
+    title = ("Stop guessing which product to sell" if lang == "en"
+             else "Pare de adivinhar qual produto vender")
+    return page(title, body, lang, user=user)
 
 
 # ------------------------------------------------------- simulador aberto
@@ -333,36 +535,52 @@ SIM_IP_HOURLY_CAP = max(int(os.getenv("DROPCRUNER_SIM_IP_HOURLY_CAP", "20")), 1)
 _sim_ip_hits: dict = {}
 
 
-def _sim_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "desconhecido"
+def _sim_prune(now: float):
+    """Poda o dict de IPs: fora da janela de 24h, some."""
+    for ip in list(_sim_ip_hits):
+        hits = [t for t in _sim_ip_hits[ip] if now - t < 24 * 3600]
+        if hits:
+            _sim_ip_hits[ip] = hits
+        else:
+            del _sim_ip_hits[ip]
+
+
+def _sim_cookie_used(request: Request) -> int:
+    try:
+        return max(int(request.cookies.get("dc_sim_used", "0")), 0)
+    except ValueError:
+        return 0
 
 
 def _sim_used(request: Request) -> int:
-    """Simulações grátis já usadas: o maior entre cookie e IP (24h)."""
-    try:
-        cookie_used = int(request.cookies.get("dc_sim_used", "0"))
-    except ValueError:
-        cookie_used = 0
+    """Simulações grátis já usadas: o maior entre cookie e IP (24h).
+
+    O IP é o confiável atrás do Caddy (client_ip), nunca o primeiro
+    X-Forwarded-For forjável.
+    """
     now = _time.time()
-    hits = [t for t in _sim_ip_hits.get(_sim_client_ip(request), [])
-            if now - t < 24 * 3600]
-    _sim_ip_hits[_sim_client_ip(request)] = hits
-    return max(cookie_used, len(hits))
+    _sim_prune(now)
+    hits = _sim_ip_hits.get(client_ip(request), [])
+    return max(_sim_cookie_used(request), len(hits))
 
 
 def _sim_ip_hourly(request: Request) -> int:
     now = _time.time()
-    return sum(1 for t in _sim_ip_hits.get(_sim_client_ip(request), [])
+    _sim_prune(now)
+    return sum(1 for t in _sim_ip_hits.get(client_ip(request), [])
                if now - t < 3600)
 
 
 def _sim_record(request: Request) -> int:
-    ip = _sim_client_ip(request)
-    _sim_ip_hits.setdefault(ip, []).append(_time.time())
-    return _sim_used(request)
+    """Registra 1 simulação e devolve o total usado DEPOIS dela.
+
+    O total é o de antes + 1: o cookie sempre incrementa, mesmo se
+    o servidor reiniciou ou a contagem por IP foi podada (era o bug
+    do simulador ilimitado: cookie parado no mesmo valor).
+    """
+    before = _sim_used(request)
+    _sim_ip_hits.setdefault(client_ip(request), []).append(_time.time())
+    return before + 1
 
 
 SIM_STRINGS = {
@@ -421,6 +639,48 @@ SIM_STRINGS = {
         "busy": "Muitas simulações seguidas por aqui. Espere um pouco "
                 "e tente de novo, ou crie a conta grátis pra continuar "
                 "sem espera.",
+        "invalid_number": "Um dos números que você ajustou não vale "
+                "(vazio, negativo ou grande demais). Confira e tente "
+                "de novo — nada foi contado.",
+        "score_note": "Nota de 0 a 100 — não é porcentagem de "
+                "chance de lucro.",
+        "quality": "Qualidade dos dados",
+        "q_estimate": "estimado", "q_informed": "informado por você",
+        "q_observed": "custo observado no fornecedor, resto estimado",
+        "q_example": "exemplo pronto (estimado)",
+        "q_missing": "ausente",
+        "econ_title": "Quanto sobra por venda",
+        "econ_left": "Depois de custo, frete, taxas, impostos e "
+                "reserva pra devolução, sobram {v} por venda.",
+        "econ_cpa": "Você pode pagar até {v} pra conseguir um "
+                "cliente sem perder dinheiro nessa conta.",
+        "econ_assumptions": "Frete, taxas, impostos e reserva são "
+                "estimativas — ajuste em “Quero ajustar os números” "
+                "se já souber os seus.",
+        "econ_inviable": "Do jeito que está, cada venda não sobra "
+                "nada (resultado {v} antes mesmo do anúncio). Não "
+                "recomendamos investir até ajustar preço ou custo.",
+        "econ_be": "Com clique a {cpc}, precisa converter pelo "
+                "menos {cvr} dos cliques em venda pra empatar "
+                "(retorno mínimo do anúncio: {roas}x o gasto).",
+        "econ_cvr_low": "Atenção: a conversão estimada ({cvr}) está "
+                "abaixo do mínimo pra empatar com esse clique.",
+        "sim_title": "Cenários simulados com o valor sugerido",
+        "sim_body": "Investindo {budget} em anúncio (clique "
+                "estimado {cpc}, conversão estimada {cvr}), em 2.000 "
+                "cenários simulados o resultado do meio foi "
+                "{median}, com faixa de {p5} a {p95}. Em {freq} dos "
+                "cenários simulados o resultado foi zero ou positivo.",
+        "sim_note": "Isso é simulação sob premissas estimadas — "
+                "não é probabilidade de lucro nem promessa.",
+        "ship_cost": "Frete por venda", "fees": "Taxas por venda",
+        "taxes": "Impostos por venda",
+        "reserve": "Reserva pra devolução por venda",
+        "cpc": "Custo por clique no anúncio",
+        "cvr": "Conversão esperada (% dos cliques que viram venda)",
+        "quota_title": "Limite do seu plano neste mês",
+        "quota_msg": "Você atingiu o limite de análises do seu "
+                "plano neste mês. Veja os planos pra continuar.",
         "money": "R$ {v}",
     },
     "en": {
@@ -478,6 +738,49 @@ SIM_STRINGS = {
         "busy": "Too many simulations in a row here. Wait a bit and "
                 "try again, or create the free account to keep going "
                 "with no waiting.",
+        "invalid_number": "One of the numbers you adjusted is not "
+                "valid (empty, negative or too large). Check it and "
+                "try again — nothing was counted.",
+        "score_note": "Score from 0 to 100 — not a percentage "
+                "chance of profit.",
+        "quality": "Data quality",
+        "q_estimate": "estimated", "q_informed": "provided by you",
+        "q_observed": "supplier cost observed, rest estimated",
+        "q_example": "ready example (estimated)",
+        "q_missing": "missing",
+        "econ_title": "How much is left per sale",
+        "econ_left": "After product cost, shipping, fees, taxes and "
+                "a returns reserve, {v} is left per sale.",
+        "econ_cpa": "You can pay up to {v} to get one customer "
+                "without losing money on this math.",
+        "econ_assumptions": "Shipping, fees, taxes and reserve are "
+                "estimates — adjust them in “I want to adjust the "
+                "numbers” if you know yours.",
+        "econ_inviable": "As it stands, each sale leaves nothing "
+                "(result {v} before ads). We do not recommend "
+                "investing until price or cost changes.",
+        "econ_be": "With a {cpc} click, at least {cvr} of clicks "
+                "must become sales to break even (minimum ad return: "
+                "{roas}x the spend).",
+        "econ_cvr_low": "Heads up: the estimated conversion ({cvr}) "
+                "is below the break-even minimum at this click cost.",
+        "sim_title": "Simulated scenarios with the suggested amount",
+        "sim_body": "Investing {budget} in ads (estimated click "
+                "{cpc}, estimated conversion {cvr}), across 2,000 "
+                "simulated scenarios the middle result was {median}, "
+                "with a range from {p5} to {p95}. In {freq} of the "
+                "simulated scenarios the result was zero or positive.",
+        "sim_note": "This is a simulation under estimated "
+                "assumptions — not a probability of profit and not a "
+                "promise.",
+        "ship_cost": "Shipping per sale", "fees": "Fees per sale",
+        "taxes": "Taxes per sale",
+        "reserve": "Returns reserve per sale",
+        "cpc": "Cost per ad click",
+        "cvr": "Expected conversion (% of clicks that buy)",
+        "quota_title": "Your plan limit this month",
+        "quota_msg": "You reached your plan's check limit this "
+                "month. See the plans to keep going.",
         "money": "US$ {v}",
     },
 }
@@ -489,17 +792,80 @@ def _sim_money(t, value):
         else t["money"].format(v=f"{value:,.2f}")
 
 
-def _sim_page(lang, remaining, result=None, notice=""):
+def data_quality_label(t, data_source: str) -> str:
+    return {"estimate": t["q_estimate"],
+            "user_adjusted": t["q_informed"],
+            "cj_cost_estimate": t["q_observed"],
+            "example": t["q_example"]}.get(data_source,
+                                           t["q_missing"])
+
+
+def economics_html(t, result) -> str:
+    """Quanto sobra por venda + cenários, em linguagem simples."""
+    econ = result.get("economics")
+    if not econ:
+        return ""
+    parts = [f"<h3>{t['econ_title']}</h3>"]
+    if not econ["viable"]:
+        parts.append("<p>" + t["econ_inviable"].format(
+            v=money("en" if "US$" in t["money"] else "pt",
+                    econ["contribution"])) + "</p>")
+        return "".join(parts)
+    lang = "en" if "US$" in t["money"] else "pt"
+    parts.append("<p>" + t["econ_left"].format(
+        v=f"<b>{money(lang, econ['contribution'])}</b>") + "<br>"
+        + t["econ_cpa"].format(
+            v=f"<b>{money(lang, econ['break_even_cpa'])}</b>") + "</p>")
+    if econ.get("break_even_cvr") is not None:
+        be_pct = f"{float(econ['break_even_cvr']) * 100:.1f}%"
+        if lang == "pt":
+            be_pct = be_pct.replace(".", ",")
+        roas = f"{float(econ['break_even_roas']):.2f}"
+        if lang == "pt":
+            roas = roas.replace(".", ",")
+        parts.append("<p class='mut'>" + t["econ_be"].format(
+            cpc=money(lang, econ["cpc"]), cvr=be_pct, roas=roas)
+            + "</p>")
+        if float(econ["cvr"]) < float(econ["break_even_cvr"]):
+            cvr_pct = f"{float(econ['cvr']) * 100:.1f}%"
+            if lang == "pt":
+                cvr_pct = cvr_pct.replace(".", ",")
+            parts.append("<p class='err'>"
+                         + t["econ_cvr_low"].format(cvr=cvr_pct)
+                         + "</p>")
+    parts.append(f"<p class='mut'>{t['econ_assumptions']}</p>")
+    sim = result.get("simulation")
+    if sim and sim.get("viable"):
+        freq = f"{sim['freq_non_negative'] * 100:.0f}%"
+        cvr_pct = f"{float(econ['cvr']) * 100:.1f}%"
+        if lang == "pt":
+            cvr_pct = cvr_pct.replace(".", ",")
+        parts.append(f"<h3>{t['sim_title']}</h3><p>"
+                     + t["sim_body"].format(
+                         budget=money(lang, result["suggested"]),
+                         cpc=money(lang, econ["cpc"]), cvr=cvr_pct,
+                         median=f"<b>{money(lang, sim['result_median'])}</b>",
+                         p5=money(lang, sim["result_p5"]),
+                         p95=money(lang, sim["result_p95"]),
+                         freq=freq)
+                     + f"</p><p class='mut'>{t['sim_note']}</p>")
+    return "".join(parts)
+
+
+def _sim_page(lang, remaining, result=None, notice="", user=None,
+              quota_hit=False):
     from app.simulator import EXAMPLES
     t = SIM_STRINGS[lang]
     path = "/simulator" if lang == "en" else "/simulador"
     signup = "/signup?lang=en" if lang == "en" else "/signup"
+    counter = "" if user else (
+        "<p><span class='badge'>"
+        + t["remaining"].format(n=max(remaining, 0),
+                                total=SIM_FREE_LIMIT)
+        + "</span></p>")
     parts = [f"<section class='hero'><h1>{t['h1']}</h1>"
              f"<p class='mut' style='font-size:19px'>{t['intro']}</p>"
-             f"<p><span class='badge'>"
-             + t["remaining"].format(n=max(remaining, 0),
-                                     total=SIM_FREE_LIMIT)
-             + "</span></p></section>"]
+             f"{counter}</section>"]
     if notice:
         parts.append(f"<p class='err'>{html.escape(notice)}</p>")
     if result is not None:
@@ -532,24 +898,35 @@ def _sim_page(lang, remaining, result=None, notice=""):
           <p class="mut" style="margin:0">{t['score_label']} · {source} · {ds_label}
           {('· ' + html.escape(name)) if name else ''}</p>
           <div class="sim-score">{result['score']:.0f}<small> / 100</small></div>
+          <p class="mut" style="margin:4px 0">{t['score_note']} ·
+          {t['quality']}: {data_quality_label(t, data_source)}</p>
           <div><span class="sim-verdict {result['tier']}">{html.escape(result['verdict'])}</span></div>
           <p class="mut" style="margin-bottom:2px">{t['invest']}</p>
           <div class="sim-money">{_sim_money(t, result['suggested'])}</div>
           <p class="mut">{t['invest_note']}</p>
           <h3>{t['why']}</h3><p>{html.escape(result['reason'])}</p>
           <h3>{t['risks']}</h3><ul>{risks}</ul>
+          {economics_html(t, result)}
           {est_box}
           <p class="cta-row"><a class="btn" href="{signup}">{t['cta_account']}</a>
           <a class="btn btn2" href="{path}">{t['again']}</a></p>
         </section>""")
-    if remaining <= 0:
+    if quota_hit:
+        pricing = "/pricing?lang=en" if lang == "en" else "/pricing"
+        parts.append(f"""
+        <section class="card"><h2>{t['quota_title']}</h2>
+        <p style="font-size:18px">{t['quota_msg']}</p>
+        <p><a class="btn" href="{pricing}">{NAV_STRINGS[lang]['plans']}</a></p>
+        </section>""")
+        return page(t["title"], "".join(parts), lang, user=user)
+    if remaining <= 0 and not user:
         parts.append(f"""
         <section class="card"><h2>{t['limit_title']}</h2>
         <p style="font-size:18px">{t['limit_msg']}</p>
         <p class="mut">{t['limit_more']}</p>
         <p><a class="btn" href="{signup}">{t['cta_account']}</a></p>
         </section>""")
-        return page(t["title"], "".join(parts), lang)
+        return page(t["title"], "".join(parts), lang, user=user)
     examples = ""
     for key, ex in EXAMPLES.items():
         label = ex["name_en"] if lang == "en" else ex["name_pt"]
@@ -583,25 +960,33 @@ def _sim_page(lang, remaining, result=None, notice=""):
         <label>{t['trend']}<input name="trend_velocity" type="number" min="0" max="100"></label>
         <label>{t['crowded']}<input name="saturation" type="number" min="0" max="100"></label>
         <label>{t['shipping']}<input name="shipping_days" type="number" min="1" max="120"></label>
+        <label>{t['ship_cost']}<input name="shipping" type="number" step="0.01" min="0"></label>
+        <label>{t['fees']}<input name="fees" type="number" step="0.01" min="0"></label>
+        <label>{t['taxes']}<input name="taxes" type="number" step="0.01" min="0"></label>
+        <label>{t['reserve']}<input name="return_reserve" type="number" step="0.01" min="0"></label>
+        <label>{t['cpc']}<input name="cpc" type="number" step="0.01" min="0"></label>
+        <label>{t['cvr']}<input name="cvr_percent" type="number" step="0.1" min="0" max="100"></label>
         </div>
       </details>
       <button class="btn" type="submit">{t['run']}</button>
     </form>""")
-    return page(t["title"], "".join(parts), lang)
+    return page(t["title"], "".join(parts), lang, user=user)
 
 
 @app.get("/simulador", response_class=HTMLResponse)
 def simulator_pt(request: Request, lang: str = "pt"):
     lang = "en" if lang == "en" else "pt"
+    user = current_user(request)
     remaining = SIM_FREE_LIMIT - _sim_used(request)
-    return _sim_page(lang, remaining)
+    return _sim_page(lang, remaining, user=user)
 
 
 @app.get("/simulator", response_class=HTMLResponse)
 def simulator_en(request: Request, lang: str = "en"):
     lang = "pt" if lang == "pt" else "en"
+    user = current_user(request)
     remaining = SIM_FREE_LIMIT - _sim_used(request)
-    return _sim_page(lang, remaining)
+    return _sim_page(lang, remaining, user=user)
 
 
 @app.post("/simulador", response_class=HTMLResponse)
@@ -613,78 +998,165 @@ def simulator_run(request: Request, example: str = Form(""),
                   search_volume: str = Form(""),
                   trend_velocity: str = Form(""),
                   saturation: str = Form(""),
-                  shipping_days: str = Form("")):
+                  shipping_days: str = Form(""),
+                  shipping: str = Form(""), fees: str = Form(""),
+                  taxes: str = Form(""),
+                  return_reserve: str = Form(""),
+                  cpc: str = Form(""), cvr_percent: str = Form("")):
     lang = "en" if request.url.path.startswith("/simulator") else "pt"
     t = SIM_STRINGS[lang]
-    logged = current_user(request) is not None
+    user = current_user(request)
     used = _sim_used(request)
-    if not logged and used >= SIM_FREE_LIMIT:
+    if not user and used >= SIM_FREE_LIMIT:
         return _sim_page(lang, 0)
     if _sim_ip_hourly(request) >= SIM_IP_HOURLY_CAP:
         return _sim_page(lang, max(SIM_FREE_LIMIT - used, 0),
-                         notice=t["busy"])
-    from app.simulator import EXAMPLES, estimate_and_run, run_simulation
+                         notice=t["busy"], user=user)
+    # Logado no simulador conta quota do plano (análise + GPT-6.3
+    # quando usado): nada de custo externo sem ledger.
+    allow_brain = True
+    if user:
+        plan = plan_of(user)
+        if db.usage_count(user["id"], "pas_analysis") >= \
+                plan["pas_analyses_month"]:
+            return _sim_page(lang, SIM_FREE_LIMIT, user=user,
+                             quota_hit=True)
+        from app import brain as brain_mod
+        if brain_mod.configured() and db.usage_count(
+                user["id"], "brain_call") >= plan["brain_calls_month"]:
+            allow_brain = False
+    from app.simulator import (
+        EXAMPLES, estimate_and_run, parse_number, run_simulation,
+    )
     if example in EXAMPLES:
         ex = dict(EXAMPLES[example])
         ex["name"] = ex["name_en"] if lang == "en" else ex["name_pt"]
-        result = run_simulation(ex, lang=lang)
+        result = run_simulation(ex, lang=lang, allow_brain=allow_brain)
         result["data_source"] = "example"
+        budget_value = float(ex.get("budget") or 0)
     else:
         # Só nome/link + quanto pode investir. O resto o sistema
         # busca/estima; ajuste manual só se o visitante preencher.
-        try:
-            budget_value = float(budget) if str(budget).strip() \
-                else float(budget_chip or 100)
-        except ValueError:
-            budget_value = 100.0
+        # Número inválido/fora do teto avisa e não conta simulação.
+        raw_budget = budget if str(budget).strip() else budget_chip
+        budget_value = parse_number(raw_budget, 0, 1000000)
+        if budget_value is None:
+            return _sim_page(lang, max(SIM_FREE_LIMIT - used, 0),
+                             notice=t["invalid_number"], user=user)
         overrides = {"price": price, "cost": cost,
                      "search_volume": search_volume,
                      "trend_velocity": trend_velocity,
                      "saturation": saturation,
-                     "shipping_days": shipping_days}
-        result = estimate_and_run(name, budget=budget_value, lang=lang,
-                                  overrides=overrides)
-    if logged:
-        return _sim_page(lang, SIM_FREE_LIMIT, result=result)
+                     "shipping_days": shipping_days,
+                     "shipping": shipping, "fees": fees,
+                     "taxes": taxes,
+                     "return_reserve": return_reserve,
+                     "cpc": cpc, "cvr_percent": cvr_percent}
+        try:
+            result = estimate_and_run(
+                name, budget=budget_value, lang=lang,
+                overrides=overrides, allow_brain=allow_brain)
+        except ValueError:
+            return _sim_page(lang, max(SIM_FREE_LIMIT - used, 0),
+                             notice=t["invalid_number"], user=user)
+    if user:
+        db.record_usage(user["id"], "pas_analysis")
+        if result.get("source") == "gpt63":
+            from app import brain as brain_mod
+            db.record_brain_call(user["id"], brain_mod.deployment(),
+                                 "ok")
+        _record_decision(user, None, result, budget_value)
+        return _sim_page(lang, SIM_FREE_LIMIT, result=result, user=user)
     used_after = _sim_record(request)
     remaining = max(SIM_FREE_LIMIT - used_after, 0)
     response = _sim_page(lang, remaining, result=result)
     response.set_cookie(
         "dc_sim_used", str(used_after), max_age=24 * 3600,
-        httponly=True, samesite="lax",
-        secure=os.getenv("DROPCRUNER_SECURE_COOKIE", "0") == "1")
+        httponly=True, samesite="lax", secure=secure_cookie())
     return response
 
 
+def _record_decision(user, candidate_id, result, budget):
+    """Grava o snapshot da análise no decision ledger."""
+    from app.economics import ENGINE_VERSION as ECON_VERSION
+    from app.economics import jsonable as econ_jsonable
+    from app.simulation import ENGINE_VERSION as SIM_VERSION
+    econ = result.get("economics")
+    quality = {"estimate": "estimado", "user_adjusted": "informado",
+               "cj_cost_estimate": "observado",
+               "example": "estimado"}.get(
+                   result.get("data_source", "estimate"), "ausente")
+    assumptions = dict(result.get("data") or {})
+    assumptions.pop("econ_overrides", None)
+    if econ:
+        assumptions["premissas"] = econ_jsonable(econ).get(
+            "assumptions", {})
+    db.record_decision(
+        user["id"], candidate_id,
+        (result.get("data") or {}).get("name", ""),
+        result.get("score"), result.get("tier", ""), budget,
+        result.get("suggested"), result.get("source", "formula"),
+        quality, assumptions,
+        econ_jsonable(econ) if econ else {},
+        result.get("simulation") or {},
+        f"{ECON_VERSION}+{SIM_VERSION}")
+
+
 @app.get("/pricing", response_class=HTMLResponse)
-def pricing(lang: str = "pt"):
+def pricing(request: Request, lang: str = "pt"):
+    user = current_user(request)
+    if user and user.get("lang") in ("pt", "en"):
+        lang = user["lang"]
     title = "Plans" if lang == "en" else "Planos"
     note = (
         "Same quality on every plan — quantity changes. Paid plans unlock only after payment is confirmed."
         if lang == "en" else
         "Mesma qualidade em todos os planos — muda a quantidade. Plano pago só libera após pagamento confirmado."
     )
-    return page(title, f"<h1>{title}</h1><p class='mut'>{note}</p>{plan_cards(lang)}", lang)
+    return page(title, f"<h1>{title}</h1><p class='mut'>{note}</p>"
+                f"{plan_cards(lang, user)}", lang, user=user)
 
 
 @app.get("/terms", response_class=HTMLResponse)
-def terms():
+def terms(request: Request, lang: str = "pt"):
+    user = current_user(request)
+    if lang == "en":
+        return page("Terms", """<h1>Terms of use (beta)</h1>
+    <p class="mut">DropCruner is an automation, analysis and risk
+    management tool for dropshipping stores. We do not promise profit,
+    sales or financial return. You are responsible for your store,
+    products, taxes, end-customer support and for following platform
+    and supplier policies. Paid plans unlock after the payment
+    provider confirms payment. Cancelling stops renewal; access
+    continues until the end of the paid period.</p>""",
+                    "en", user=user)
     return page("Termos", """<h1>Termos de uso (beta)</h1>
     <p class="mut">O DropCruner é uma ferramenta de automação, análise e gestão de risco
     para lojas de dropshipping. Não prometemos lucro, vendas ou retorno financeiro.
     O cliente é responsável pela loja, pelos produtos, impostos, atendimento ao
     consumidor final e pelo cumprimento das políticas das plataformas e fornecedores.
     Planos pagos liberam após confirmação de pagamento pelo provedor. Cancelamento
-    encerra a renovação; o acesso segue até o fim do período pago.</p>""")
+    encerra a renovação; o acesso segue até o fim do período pago.</p>""",
+                "pt", user=user)
 
 
 @app.get("/privacy", response_class=HTMLResponse)
-def privacy():
+def privacy(request: Request, lang: str = "pt"):
+    user = current_user(request)
+    if lang == "en":
+        return page("Privacy", f"""<h1>Privacy</h1>
+    <p class="mut">We collect email, name and your store's operational
+    data only to run the service. Store credentials are stored
+    encrypted and never shared. You can request export or deletion of
+    your data through support:
+    <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""",
+                    "en", user=user)
     return page("Privacidade", f"""<h1>Privacidade (LGPD)</h1>
     <p class="mut">Coletamos e-mail, nome e dados operacionais da sua loja apenas para
     operar o serviço. Credenciais de loja são guardadas criptografadas e nunca
     compartilhadas. Você pode pedir exportação ou exclusão dos seus dados pelo
-    suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""")
+    suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""",
+                "pt", user=user)
 
 
 # ---------------------------------------------------------------- conta
@@ -694,7 +1166,7 @@ def password_field(autocomplete: str, minlength: bool = False) -> str:
             f'{MIN_PASSWORD_LEN} caracteres.</span>') if minlength else ""
     return (f'<label>Senha<span class="pw-wrap">'
             f'<input name="password" type="password" required{ml} '
-            f'autocomplete="{autocomplete}">'
+            f'maxlength="{MAX_PASSWORD_LEN}" autocomplete="{autocomplete}">'
             f'<button type="button" class="pw-toggle" '
             f'aria-label="Mostrar senha">Mostrar</button></span>{hint}</label>')
 
@@ -786,11 +1258,14 @@ def signup_form(plan: str = "free", lang: str = "pt", error: str = "",
 
 
 @app.post("/signup")
-def signup(name: str = Form(""), email: str = Form(...),
-           password: str = Form(...), plan: str = Form("free"),
-           lang: str = Form("pt")):
+def signup(request: Request, name: str = Form(""),
+           email: str = Form(...), password: str = Form(...),
+           plan: str = Form("free"), lang: str = Form("pt")):
     email = email.strip().lower()
-    keep = {"email": email, "name": name.strip(), "plan": plan, "lang": lang}
+    keep = {"email": email, "name": name.strip()[:120], "plan": plan,
+            "lang": lang}
+    if rate_limited("signup", request, email):
+        return _redirect_error("/signup", RATE_LIMIT_MSG, **keep)
     if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
         return _redirect_error(
             "/signup", "Informe um e-mail válido para criar a conta.", **keep)
@@ -799,8 +1274,14 @@ def signup(name: str = Form(""), email: str = Form(...),
             "/signup",
             f"A senha precisa ter pelo menos {MIN_PASSWORD_LEN} caracteres.",
             **keep)
-    admin_email = os.getenv("DROPCRUNER_ADMIN_EMAIL", "").strip().lower()
-    is_admin = 1 if admin_email and email == admin_email else 0
+    if len(password) > MAX_PASSWORD_LEN:
+        return _redirect_error(
+            "/signup",
+            f"A senha pode ter no máximo {MAX_PASSWORD_LEN} "
+            "caracteres.", **keep)
+    # Cadastro NUNCA concede admin (nem pré-cadastro por e-mail): a
+    # conta admin existente do David permanece como está no banco.
+    is_admin = 0
     # Conta nasce Free; plano pago só ativa após pagamento confirmado.
     try:
         with db.conn() as c:
@@ -869,12 +1350,25 @@ def login_form(error: str = "", msg: str = "", email: str = "",
 
 
 @app.post("/login")
-def login(email: str = Form(...), password: str = Form(...)):
+def login(request: Request, email: str = Form(...),
+          password: str = Form(...)):
     email = email.strip().lower()
+    if rate_limited("login", request, email):
+        return _redirect_error("/login", RATE_LIMIT_MSG, email=email)
+    if len(password) > MAX_PASSWORD_LEN:
+        return _redirect_error(
+            "/login",
+            f"A senha pode ter no máximo {MAX_PASSWORD_LEN} "
+            "caracteres.", email=email, state="wrong_password")
     with db.conn() as c:
         row = c.execute("SELECT * FROM users WHERE email=?",
                         (email,)).fetchone()
     if not row:
+        # Mesmo custo de verificação de uma conta real: o tempo de
+        # resposta não entrega se a conta existe. A mensagem
+        # específica é escolha de UX do David, protegida pelo
+        # rate limit acima.
+        verify_password(password, dummy_password_hash())
         return _redirect_error(
             "/login",
             "Não achamos conta com esse e-mail. Confira se digitou "
@@ -890,13 +1384,14 @@ def login(email: str = Form(...), password: str = Form(...)):
     return start_session(row["id"])
 
 
-@app.api_route("/logout", methods=["GET", "POST"])
+@app.post("/logout")
 def logout(request: Request):
     token = request.cookies.get("dc_session", "")
     with db.conn() as c:
         c.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
     resp = RedirectResponse("/", status_code=303)
-    resp.delete_cookie("dc_session")
+    resp.delete_cookie("dc_session", httponly=True, samesite="lax",
+                       secure=secure_cookie())
     return resp
 
 
@@ -929,8 +1424,10 @@ def forgot_form(msg: str = "", error: str = "", email: str = ""):
 
 
 @app.post("/forgot")
-def forgot(email: str = Form(...)):
+def forgot(request: Request, email: str = Form(...)):
     email = email.strip().lower()
+    if rate_limited("forgot", request, email):
+        return _redirect_error("/forgot", RATE_LIMIT_MSG, email=email)
     with db.conn() as c:
         row = c.execute("SELECT id FROM users WHERE email=?",
                         (email,)).fetchone()
@@ -984,7 +1481,18 @@ def reset_form(token: str = "", error: str = ""):
 
 
 @app.post("/reset")
-def reset(token: str = Form(...), password: str = Form(...)):
+def reset(request: Request, token: str = Form(...),
+          password: str = Form(...)):
+    if rate_limited("reset", request, token_hash(token)[:32]):
+        return RedirectResponse(
+            "/reset?error=" + quote_plus(RATE_LIMIT_MSG),
+            status_code=303)
+    if len(password) > MAX_PASSWORD_LEN:
+        return RedirectResponse(
+            f"/reset?token={quote_plus(token)}&error=" + quote_plus(
+                f"A senha pode ter no máximo {MAX_PASSWORD_LEN} "
+                "caracteres."),
+            status_code=303)
     if len(password) < MIN_PASSWORD_LEN:
         return RedirectResponse(
             f"/reset?token={quote_plus(token)}&error=" + quote_plus(
@@ -1055,8 +1563,8 @@ DASH_STRINGS = {
         "no_store": "Nenhuma loja conectada ainda. Conecte sua loja acima pra acompanhar tudo num lugar só.",
         "money_title": "Lucro e prejuízo",
         "no_money": "Nenhuma venda registrada ainda. Quando vender, lucro e prejuízo aparecem aqui.",
-        "money_line": "Entrou <b>${net:.2f}</b> · Saiu <b>${costs:.2f}</b>"
-                      " · Resultado <b>${profit:.2f}</b>"
+        "money_line": "Entrou <b>{net}</b> · Saiu <b>{costs}</b>"
+                      " · Resultado <b>{profit}</b>"
                       " ({n} movimentações)",
         "candidates": "Produtos que você analisou",
         "col_product": "Produto", "col_score": "Nota do produto",
@@ -1079,7 +1587,8 @@ DASH_STRINGS = {
                      "confirmed": "Confirmado pelo fornecedor",
                      "error": "Não foi enviado — tente de novo",
                      "shipped": "A caminho", "delivered": "Entregue",
-                     "cancelled": "Cancelado", "connected": "Conectada"},
+                     "cancelled": "Cancelado", "connected": "Conectada",
+                     "archived": "Arquivado"},
         "retry_buy": "Tentar enviar de novo", "refresh": "Atualizar",
         "tracking": "Rastreio", "real_cost": "Custo real",
         "supplier_not_connected": "Fornecedor ainda não conectado nesta "
@@ -1109,6 +1618,34 @@ DASH_STRINGS = {
             "nos produtos abaixo pra gente vigiar pra você.",
         "record_sale": "Registrar venda", "record_cost": "Registrar custo",
         "amount": "Valor", "record_btn": "Registrar",
+        "archive": "Arquivar", "unarchive": "Reativar",
+        "archived": "Arquivado",
+        "archive_note": "Arquivar libera espaço pros produtos "
+            "ativos do plano, sem apagar o histórico.",
+        "history": "Histórico das suas análises",
+        "history_note": "Cada análise fica registrada com as "
+            "premissas da época — nada é reescrito depois.",
+        "no_history": "Nenhuma análise registrada ainda.",
+        "col_date": "Data", "col_budget": "Orçamento",
+        "col_source": "Fonte", "col_quality": "Dados",
+        "first_title": "Vamos analisar seu primeiro produto?",
+        "first_note": "Digite o nome (ou cole o link) e quanto pode "
+            "investir. Em segundos você vê a nota, quanto sobra por "
+            "venda e quanto pode pagar por cliente — sem promessa "
+            "de lucro.",
+        "first_btn": "Analisar meu primeiro produto",
+        "ship_cost": "Frete por venda", "fees": "Taxas por venda",
+        "taxes": "Impostos por venda",
+        "reserve": "Reserva pra devolução por venda",
+        "cpc": "Custo por clique no anúncio",
+        "cvr": "Conversão esperada (% dos cliques que viram venda)",
+        "quality": "Qualidade dos dados",
+        "q_estimate": "estimado", "q_informed": "informado por você",
+        "q_observed": "custo observado, resto estimado",
+        "q_example": "exemplo pronto (estimado)",
+        "q_missing": "ausente",
+        "score_note": "Nota de 0 a 100 — não é porcentagem de "
+            "chance de lucro.",
     },
     "en": {
         "hello": "Hello", "plan": "Plan",
@@ -1147,8 +1684,8 @@ DASH_STRINGS = {
         "no_store": "No store connected yet. Connect your store above to track everything in one place.",
         "money_title": "Profit and loss",
         "no_money": "No sales recorded yet. When you sell, profit and loss show up here.",
-        "money_line": "In <b>${net:.2f}</b> · Out <b>${costs:.2f}</b>"
-                      " · Result <b>${profit:.2f}</b> ({n} movements)",
+        "money_line": "In <b>{net}</b> · Out <b>{costs}</b>"
+                      " · Result <b>{profit}</b> ({n} movements)",
         "candidates": "Products you checked",
         "col_product": "Product", "col_score": "Product score",
         "col_verdict": "What to do", "col_status": "Status",
@@ -1170,7 +1707,8 @@ DASH_STRINGS = {
                      "confirmed": "Confirmed by supplier",
                      "error": "Not sent — try again",
                      "shipped": "On its way", "delivered": "Delivered",
-                     "cancelled": "Cancelled", "connected": "Connected"},
+                     "cancelled": "Cancelled", "connected": "Connected",
+                     "archived": "Archived"},
         "retry_buy": "Try sending again", "refresh": "Refresh",
         "tracking": "Tracking", "real_cost": "Real cost",
         "supplier_not_connected": "Supplier not connected on this "
@@ -1201,6 +1739,34 @@ DASH_STRINGS = {
             "on the products below so we can watch for you.",
         "record_sale": "Record a sale", "record_cost": "Record a cost",
         "amount": "Amount", "record_btn": "Record",
+        "archive": "Archive", "unarchive": "Reactivate",
+        "archived": "Archived",
+        "archive_note": "Archiving frees up active-product space "
+            "on your plan without deleting history.",
+        "history": "Your analysis history",
+        "history_note": "Every check is recorded with the "
+            "assumptions of its time — nothing is rewritten later.",
+        "no_history": "No checks recorded yet.",
+        "col_date": "Date", "col_budget": "Budget",
+        "col_source": "Source", "col_quality": "Data",
+        "first_title": "Shall we check your first product?",
+        "first_note": "Type the name (or paste the link) and how "
+            "much you can invest. In seconds you see the score, how "
+            "much is left per sale and how much you can pay per "
+            "customer — no profit promises.",
+        "first_btn": "Check my first product",
+        "ship_cost": "Shipping per sale", "fees": "Fees per sale",
+        "taxes": "Taxes per sale",
+        "reserve": "Returns reserve per sale",
+        "cpc": "Cost per ad click",
+        "cvr": "Expected conversion (% of clicks that buy)",
+        "quality": "Data quality",
+        "q_estimate": "estimated", "q_informed": "provided by you",
+        "q_observed": "observed cost, rest estimated",
+        "q_example": "ready example (estimated)",
+        "q_missing": "missing",
+        "score_note": "Score from 0 to 100 — not a percentage "
+            "chance of profit.",
     },
 }
 
@@ -1225,6 +1791,11 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
         orders = [dict(r) for r in c.execute(
             "SELECT * FROM purchase_orders WHERE user_id=? ORDER BY id DESC LIMIT 20",
             (user["id"],))]
+        history = [dict(r) for r in c.execute(
+            "SELECT * FROM decision_ledger WHERE user_id=?"
+            " ORDER BY id DESC LIMIT 10", (user["id"],))]
+    active_candidates = [c for c in candidates
+                         if c.get("status") == "candidate"]
 
     money_html = f"<p class='mut'>{t['no_money']}</p>"
     with db.conn() as c:
@@ -1235,8 +1806,9 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
             (user["id"],)).fetchone()
     if mv["n"]:
         money_html = "<p>" + t["money_line"].format(
-            net=mv["inn"], costs=mv["outt"],
-            profit=mv["inn"] - mv["outt"], n=mv["n"]) + "</p>"
+            net=money(lang, mv["inn"]), costs=money(lang, mv["outt"]),
+            profit=money(lang, mv["inn"] - mv["outt"]),
+            n=mv["n"]) + "</p>"
 
     def status_label(s):
         return html.escape(t["statuses"].get(s, s or "-"))
@@ -1244,33 +1816,72 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
     def cand_detail(c):
         source = t["source_gpt63"] if c.get("score_source") == "gpt63" \
             else t["source_formula"]
-        bits = [f"<span class='mut'>{html.escape(source)}</span>"]
+        quality = data_quality_label(t, c.get("data_source")
+                                     or "estimate")
+        bits = [f"<span class='mut'>{html.escape(source)} · "
+                f"{t['quality']}: {html.escape(quality)}</span>"]
         if c.get("suggested_investment") is not None:
             bits.append(f"{t['suggested']}: "
-                        f"${c['suggested_investment']:.2f}")
+                        f"{money(lang, c['suggested_investment'])}")
         if c.get("decision_reason"):
             bits.append(html.escape(c["decision_reason"]))
         return "<br>".join(bits)
+
+    def cand_actions(c):
+        if c.get("status") == "archived":
+            return (f"<form method='post' "
+                    f"action='/candidates/{c['id']}/unarchive'>"
+                    f"<button class='btn btn2' type='submit'>"
+                    f"{t['unarchive']}</button></form>")
+        return (
+            f"<form method='post' action='/orders/cj/draft'>"
+            f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
+            f"<button class='btn btn2' type='submit'>{t['order_btn']}</button></form>"
+            f"<form method='post' action='/candidates/{c['id']}/archive'>"
+            f"<button class='btn btn2' type='submit'>{t['archive']}</button></form>"
+            f"<details><summary>{t['record_sale']} / {t['record_cost']}</summary>"
+            f"<form method='post' action='/money/record'>"
+            f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
+            f"<label>{t['amount']}<input name='amount' type='number' "
+            f"step='0.01' min='0.01' required></label>"
+            f"<button class='btn btn2' name='kind' value='sale' "
+            f"type='submit'>{t['record_sale']}</button> "
+            f"<button class='btn btn2' name='kind' value='cost' "
+            f"type='submit'>{t['record_cost']}</button></form></details>")
 
     cand_rows = "".join(
         f"<tr><td>{html.escape(c['name'])}<br>{cand_detail(c)}</td>"
         f"<td>{c['pas_score'] or 0:.1f}</td>"
         f"<td><span class='badge'>{html.escape(t['verdicts'].get(c['tier'], c['tier'] or '-'))}</span></td>"
         f"<td>{status_label(c['status'])}</td>"
-        f"<td><form method='post' action='/orders/cj/draft'>"
-        f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
-        f"<button class='btn btn2' type='submit'>{t['order_btn']}</button></form>"
-        f"<details><summary>{t['record_sale']} / {t['record_cost']}</summary>"
-        f"<form method='post' action='/money/record'>"
-        f"<input type='hidden' name='candidate_id' value='{c['id']}'>"
-        f"<label>{t['amount']}<input name='amount' type='number' "
-        f"step='0.01' min='0.01' required></label>"
-        f"<button class='btn btn2' name='kind' value='sale' "
-        f"type='submit'>{t['record_sale']}</button> "
-        f"<button class='btn btn2' name='kind' value='cost' "
-        f"type='submit'>{t['record_cost']}</button></form></details></td></tr>"
+        f"<td>{cand_actions(c)}</td></tr>"
         for c in candidates
     ) or f"<tr><td colspan='5' class='mut'>{t['no_candidates']}</td></tr>"
+
+    def history_row(h):
+        source = t["source_gpt63"] if h.get("source") == "gpt63" \
+            else t["source_formula"]
+        quality = {"estimado": t["q_estimate"],
+                   "informado": t["q_informed"],
+                   "observado": t["q_observed"],
+                   "ausente": t["q_missing"]}.get(
+                       h.get("data_quality"), t["q_missing"])
+        date = (h.get("created_at") or "")[:10]
+        score = f"{h['score']:.1f}" if h.get("score") is not None \
+            else "-"
+        budget = money(lang, h["budget"]) \
+            if h.get("budget") is not None else "-"
+        return (f"<tr><td>{html.escape(date)}</td>"
+                f"<td>{html.escape(h.get('product_name') or '')}</td>"
+                f"<td>{score}</td>"
+                f"<td><span class='badge'>"
+                f"{html.escape(t['verdicts'].get(h.get('verdict'), h.get('verdict') or '-'))}"
+                f"</span></td><td>{budget}</td>"
+                f"<td>{html.escape(source)}</td>"
+                f"<td>{html.escape(quality)}</td></tr>")
+
+    history_rows = "".join(history_row(h) for h in history) or \
+        f"<tr><td colspan='7' class='mut'>{t['no_history']}</td></tr>"
 
     store_rows = "".join(
         f"<tr><td>{html.escape(s['platform'])}</td><td>{html.escape(s['domain'])}</td>"
@@ -1283,9 +1894,12 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
     def order_cell(o):
         bits = [status_label(o["status"])]
         if o.get("actual_cost") is not None:
-            bits.append(f"{t['real_cost']}: ${o['actual_cost']:.2f}")
+            bits.append(f"{t['real_cost']}: "
+                        f"{money(lang, o['actual_cost'])}")
         if o.get("tracking_number"):
             link = o.get("tracking_url") or ""
+            if not link.startswith("https://"):
+                link = ""
             bits.append(f"{t['tracking']}: " + (
                 f"<a href='{html.escape(link)}'>{html.escape(o['tracking_number'])}</a>"
                 if link else html.escape(o["tracking_number"])))
@@ -1325,7 +1939,7 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
 
     order_rows = "".join(
         f"<tr><td>#{o['id']}</td><td>{html.escape(o['supplier'].upper())}</td>"
-        f"<td>{o['quantity']} × ${o['unit_cost']:.2f}</td>"
+        f"<td>{o['quantity']} × {money(lang, o['unit_cost'])}</td>"
         f"<td>{order_cell(o)}</td><td>{order_action(o)}</td></tr>"
         for o in orders
     ) or f"<tr><td colspan='5' class='mut'>{t['no_orders']}</td></tr>"
@@ -1342,13 +1956,13 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
         f"<button class='btn btn2' type='submit'>{t['idea_btn']}</button>"
         f"</form></td></tr>"
         for key, ex in _EXAMPLES.items())
-    try:
-        split_total = float(budget_total) if str(budget_total).strip() \
-            else 300.0
-    except ValueError:
+    from app.simulator import parse_number as _parse_number
+    split_total = _parse_number(budget_total, 0, 1000000) \
+        if str(budget_total).strip() else 300.0
+    if split_total is None:
         split_total = 300.0
-    split_rows_data = split_budget(candidates, split_total)
-    if not candidates:
+    split_rows_data = split_budget(active_candidates, split_total)
+    if not active_candidates:
         split_html = f"<p class='mut'>{t['split_empty']}</p>"
     elif not any(r["amount"] > 0 for r in split_rows_data):
         split_html = f"<p class='mut'>{t['split_none']}</p>"
@@ -1358,14 +1972,14 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
             f"<td>{r['score']:.1f}</td>"
             f"<td><span class='badge'>"
             f"{html.escape(t['verdicts'].get(r['tier'], r['tier']))}"
-            f"</span></td><td><b>${r['amount']:.2f}</b></td></tr>"
+            f"</span></td><td><b>{money(lang, r['amount'])}</b></td></tr>"
             for r in split_rows_data) + "</table>"
     with db.conn() as c:
         movements = [dict(r) for r in c.execute(
             "SELECT candidate_id, amount, created_at FROM "
             "money_movements WHERE user_id=? AND candidate_id IS NOT NULL",
             (user["id"],))]
-    alerts = build_alerts(candidates, movements, lang=lang)
+    alerts = build_alerts(active_candidates, movements, lang=lang)
     alerts_html = "".join(
         f"<p class='err'>{html.escape(a['message'])}</p>"
         for a in alerts) or f"<p class='mut'>{t['no_alerts']}</p>"
@@ -1386,10 +2000,16 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
     """
 
     notice = f'<p class="ok">{html.escape(msg)}</p>' if msg else ""
+    first_html = "" if candidates else f"""
+    <section class="brain"><h2>{t['first_title']}</h2>
+    <p>{t['first_note']}</p>
+    <p style="margin-top:14px"><a class="btn" href="#analisar">
+    {t['first_btn']}</a></p></section>"""
     admin_link = ' · <a href="/admin">Admin</a>' if user.get("is_admin") else ""
     cycle = t["cycles"].get(plan["agent_cycles"], plan["agent_cycles"])
     body = f"""
     <h1>{t['hello']}, {html.escape(user.get('name') or user['email'])}</h1>{notice}
+    {first_html}
     <p>{t['plan']} <span class="badge">{plan['name']}</span> ·
     {t['checks_month']}: <b>{used}/{plan['pas_analyses_month']}</b> ·
     {t['brain_month']}: <b>{brain_used}/{plan['brain_calls_month']}</b> ·
@@ -1398,15 +2018,15 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
     <form method="post" action="/logout"><button class="btn btn2">{t['logout']}</button></form>
 
     <div class="grid" style="margin-top:20px">
-      <div class="card"><h3>{t['analyze_title']}</h3>
+      <div class="card" id="analisar"><h3>{t['analyze_title']}</h3>
       <p class="mut">{t['analyze_note']}</p>
       <form method="post" action="/analyze">
         <label>{t['product']}<input name="name" required maxlength="300" placeholder="{t['product_ph']}"></label>
         <p style="margin:6px 0 0"><b>{t['budget_q']}</b></p>
         <div class="budget-chips">
-          <label><input type="radio" name="budget_chip" value="50">50</label>
-          <label><input type="radio" name="budget_chip" value="100" checked>100</label>
-          <label><input type="radio" name="budget_chip" value="300">300</label>
+          <label><input type="radio" name="budget_chip" value="50">{money(lang, 50)}</label>
+          <label><input type="radio" name="budget_chip" value="100" checked>{money(lang, 100)}</label>
+          <label><input type="radio" name="budget_chip" value="300">{money(lang, 300)}</label>
         </div>
         <label>{t['budget_other']}<input name="budget" type="number" step="0.01" min="0" placeholder="100"></label>
         <details class="adjust"><summary>{t['adjust']}</summary>
@@ -1417,6 +2037,12 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
           <label>{t['trend']}<input name="trend_velocity" type="number" min="0" max="100"></label>
           <label>{t['crowded']}<input name="saturation" type="number" min="0" max="100"></label>
           <label>{t['shipping']}<input name="shipping_days" type="number" min="1" max="120"></label>
+          <label>{t['ship_cost']}<input name="shipping" type="number" step="0.01" min="0"></label>
+          <label>{t['fees']}<input name="fees" type="number" step="0.01" min="0"></label>
+          <label>{t['taxes']}<input name="taxes" type="number" step="0.01" min="0"></label>
+          <label>{t['reserve']}<input name="return_reserve" type="number" step="0.01" min="0"></label>
+          <label>{t['cpc']}<input name="cpc" type="number" step="0.01" min="0"></label>
+          <label>{t['cvr']}<input name="cvr_percent" type="number" step="0.1" min="0" max="100"></label>
         </details>
         <button class="btn" type="submit">{t['analyze_btn']}</button>
       </form></div>
@@ -1436,15 +2062,22 @@ def dashboard(request: Request, msg: str = "", budget_total: str = ""):
     {flow_html}
 
     <h2>{t['candidates']}</h2>
+    <p class="mut">{t['archive_note']} {t['score_note']}</p>
     <div class="card"><table><tr><th>{t['col_product']}</th><th>{t['col_score']}</th><th>{t['col_verdict']}</th><th>{t['col_status']}</th><th></th></tr>
     {cand_rows}</table></div>
+
+    <h2>{t['history']}</h2>
+    <p class="mut">{t['history_note']}</p>
+    <div class="card"><table><tr><th>{t['col_date']}</th><th>{t['col_product']}</th><th>{t['col_score']}</th><th>{t['col_verdict']}</th><th>{t['col_budget']}</th><th>{t['col_source']}</th><th>{t['col_quality']}</th></tr>
+    {history_rows}</table></div>
 
     <h2>{t['orders']}</h2>
     <div class="card"><table><tr><th>{t['col_order']}</th><th>{t['col_supplier']}</th><th>{t['col_items']}</th><th>{t['col_status']}</th><th></th></tr>
     {order_rows}</table>
     <p class="mut">{t['orders_note']}</p></div>
     """
-    return page("Dashboard", body, lang)
+    return page("Dashboard" if lang == "en" else "Painel", body,
+                lang, user=user)
 
 
 @app.post("/analyze")
@@ -1452,7 +2085,10 @@ def analyze(request: Request, name: str = Form(...),
             budget: str = Form(""), budget_chip: str = Form("100"),
             search_volume: str = Form(""), trend_velocity: str = Form(""),
             cost: str = Form(""), price: str = Form(""),
-            saturation: str = Form(""), shipping_days: str = Form("")):
+            saturation: str = Form(""), shipping_days: str = Form(""),
+            shipping: str = Form(""), fees: str = Form(""),
+            taxes: str = Form(""), return_reserve: str = Form(""),
+            cpc: str = Form(""), cvr_percent: str = Form("")):
     user, redirect = require_user(request)
     if redirect:
         return redirect
@@ -1470,21 +2106,29 @@ def analyze(request: Request, name: str = Form(...),
             (user["id"],)).fetchone()["n"]
     if count >= plan["active_products"]:
         return RedirectResponse(
-            "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
+            "/dashboard?msg=" + quote_plus(
+                "Limite de produtos ativos do plano atingido. "
+                "Arquive um produto pra liberar espaço, sem apagar "
+                "o histórico." if lang == "pt" else
+                "Active-product limit for your plan reached. "
+                "Archive a product to free up space without "
+                "deleting history."),
             status_code=303)
 
     # O usuário só informa nome/link + quanto pode investir. O resto
     # o sistema busca (custo CJ, se configurado) ou estima com
     # honestidade; ajuste manual só entra se ele preencher.
     from app.simulator import (
-        _cj_cost, estimate_product, name_from_link, simple_reason,
-        suggested_investment,
+        OVERRIDE_RANGES, _cj_cost, estimate_product, name_from_link,
+        parse_number, simple_reason, suggested_investment,
     )
-    try:
-        budget = float(budget) if str(budget).strip() \
-            else float(budget_chip or 100)
-    except ValueError:
-        budget = 100.0
+    budget = parse_number(
+        budget if str(budget).strip() else budget_chip, 0, 1000000)
+    if budget is None:
+        return RedirectResponse(
+            "/dashboard?msg=" + quote_plus(
+                SIM_STRINGS[lang]["invalid_number"]),
+            status_code=303)
     name, _from_link = name_from_link(name)
     _est = estimate_product(name)
     _data = dict(_est["data"])
@@ -1500,13 +2144,21 @@ def analyze(request: Request, name: str = Form(...),
                          ("search_volume", search_volume),
                          ("trend_velocity", trend_velocity),
                          ("saturation", saturation),
-                         ("shipping_days", shipping_days)):
+                         ("shipping_days", shipping_days),
+                         ("shipping", shipping), ("fees", fees),
+                         ("taxes", taxes),
+                         ("return_reserve", return_reserve),
+                         ("cpc", cpc), ("cvr_percent", cvr_percent)):
         if str(_value).strip():
-            try:
-                _data[_key] = float(_value)
-                _adjusted = True
-            except ValueError:
-                pass
+            _low, _high = OVERRIDE_RANGES[_key]
+            _parsed = parse_number(_value, _low, _high)
+            if _parsed is None:
+                return RedirectResponse(
+                    "/dashboard?msg=" + quote_plus(
+                        SIM_STRINGS[lang]["invalid_number"]),
+                    status_code=303)
+            _data[_key] = _parsed
+            _adjusted = True
     if _adjusted:
         data_source = "user_adjusted"
     search_volume = _data["search_volume"]
@@ -1601,18 +2253,43 @@ def analyze(request: Request, name: str = Form(...),
                 reason = decision["motivo"]
                 risks = decision["riscos"]
 
+    # Economia unitária: se não sobra nada por venda, sem
+    # recomendação de investimento (mesmo com nota boa).
+    from app.simulator import economics_and_scenarios
+    _econ_overrides = {}
+    for _k in ("shipping", "fees", "taxes", "return_reserve", "cpc"):
+        if _data.get(_k) is not None:
+            _econ_overrides[_k] = _data[_k]
+    if _data.get("cvr_percent") is not None:
+        _econ_overrides["cvr"] = _data["cvr_percent"] / 100.0
+    _econ_data = {"price": price, "cost": cost,
+                  "econ_overrides": _econ_overrides}
+    econ, sim = economics_and_scenarios(_econ_data, suggested)
+    if econ is not None and not econ["viable"]:
+        suggested = 0.0
+        sim = None
     import json as _json
     with db.conn() as c:
-        c.execute(
+        cur = c.execute(
             "INSERT INTO candidates (user_id, name, keyword, cost, price,"
             " pas_score, tier, score_source, suggested_investment,"
-            " decision_reason, decision_risks, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " decision_reason, decision_risks, data_source, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["id"], name, name, cost, price, score, tier, source,
              suggested, reason, _json.dumps(risks, ensure_ascii=False),
-             db.now_iso()),
+             data_source, db.now_iso()),
         )
+        candidate_id = cur.lastrowid
     db.record_usage(user["id"], "pas_analysis")
+    _record_decision(user, candidate_id, {
+        "data": {"name": name, "price": price, "cost": cost,
+                 "search_volume": search_volume,
+                 "trend_velocity": trend_velocity,
+                 "saturation": saturation,
+                 "shipping_days": shipping_days},
+        "score": score, "tier": tier, "suggested": suggested,
+        "source": source, "data_source": data_source,
+        "economics": econ, "simulation": sim}, budget)
     verdict = t["verdicts"].get(tier, tier)
     label = "Product score" if lang == "en" else "Nota do produto"
     source_label = t["source_gpt63"] if source == "gpt63" \
@@ -1624,7 +2301,17 @@ def analyze(request: Request, name: str = Form(...),
     msg = (f"{label} ({source_label} · {ds_label}): "
            f"{name} tirou {score:.1f} — {verdict}.")
     if suggested is not None:
-        msg += f" {t['suggested']}: ${suggested:.2f}."
+        msg += f" {t['suggested']}: {money(lang, suggested)}."
+    if econ is not None:
+        st = SIM_STRINGS[lang]
+        if econ["viable"]:
+            msg += " " + st["econ_left"].format(
+                v=money(lang, econ["contribution"]))
+            msg += " " + st["econ_cpa"].format(
+                v=money(lang, econ["break_even_cpa"]))
+        else:
+            msg += " " + st["econ_inviable"].format(
+                v=money(lang, econ["contribution"]))
     if reason:
         msg += f" {reason}"
     if note:
@@ -1661,23 +2348,89 @@ def analyze_example(request: Request, example: str = Form("")):
             "/dashboard?msg=Limite+de+produtos+ativos+do+plano+atingido.",
             status_code=303)
     name = ex["name_pt"] if lang == "pt" else ex["name_en"]
-    result = run_simulation({**ex, "name": name}, lang=lang)
+    from app import brain as brain_mod
+    allow_brain = not (
+        brain_mod.configured()
+        and db.usage_count(user["id"], "brain_call")
+        >= plan["brain_calls_month"])
+    result = run_simulation({**ex, "name": name}, lang=lang,
+                            allow_brain=allow_brain)
+    result["data_source"] = "example"
     import json as _json
     with db.conn() as c:
-        c.execute(
+        cur = c.execute(
             "INSERT INTO candidates (user_id, name, keyword, cost, price,"
             " pas_score, tier, score_source, suggested_investment,"
-            " decision_reason, decision_risks, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " decision_reason, decision_risks, data_source, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["id"], name, name, ex["cost"], ex["price"],
              result["score"], result["tier"], result["source"],
              result["suggested"], result["reason"],
              _json.dumps(result["risks"], ensure_ascii=False),
-             db.now_iso()))
+             "example", db.now_iso()))
+        candidate_id = cur.lastrowid
     db.record_usage(user["id"], "pas_analysis")
+    if result.get("source") == "gpt63":
+        db.record_brain_call(user["id"], brain_mod.deployment(), "ok")
+    _record_decision(user, candidate_id, result,
+                     float(ex.get("budget") or 0))
     msg = (f"{name}: {result['score']:.1f} — "
            f"{t['verdicts'].get(result['tier'], result['tier'])}. "
            f"{result['reason']}")
+    return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
+                            status_code=303)
+
+
+@app.post("/candidates/{candidate_id}/archive")
+def archive_candidate(request: Request, candidate_id: int):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    with db.conn() as c:
+        cur = c.execute(
+            "UPDATE candidates SET status='archived'"
+            " WHERE id=? AND user_id=? AND status='candidate'",
+            (candidate_id, user["id"]))
+    msg = ("Produto arquivado. Ele não ocupa mais espaço dos "
+           "produtos ativos e o histórico continua aqui."
+           if lang == "pt" else
+           "Product archived. It no longer uses active-product "
+           "space and its history stays here.")
+    if cur.rowcount == 0:
+        msg = ("Produto não encontrado." if lang == "pt"
+               else "Product not found.")
+    return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
+                            status_code=303)
+
+
+@app.post("/candidates/{candidate_id}/unarchive")
+def unarchive_candidate(request: Request, candidate_id: int):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    plan = plan_of(user)
+    with db.conn() as c:
+        count = c.execute(
+            "SELECT COUNT(*) AS n FROM candidates"
+            " WHERE user_id=? AND status='candidate'",
+            (user["id"],)).fetchone()["n"]
+        if count >= plan["active_products"]:
+            return RedirectResponse(
+                "/dashboard?msg=" + quote_plus(
+                    "Limite de produtos ativos do plano atingido. "
+                    "Arquive outro produto antes de reativar este."
+                    if lang == "pt" else
+                    "Active-product limit reached. Archive another "
+                    "product before reactivating this one."),
+                status_code=303)
+        c.execute(
+            "UPDATE candidates SET status='candidate'"
+            " WHERE id=? AND user_id=? AND status='archived'",
+            (candidate_id, user["id"]))
+    msg = ("Produto reativado." if lang == "pt"
+           else "Product reactivated.")
     return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
                             status_code=303)
 
@@ -1691,12 +2444,13 @@ def record_money(request: Request, candidate_id: int = Form(...),
     if redirect:
         return redirect
     lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
-    try:
-        value = abs(float(amount))
-    except ValueError:
-        value = 0.0
-    if kind not in ("sale", "cost") or value <= 0:
-        return RedirectResponse("/dashboard", status_code=303)
+    from app.simulator import parse_number
+    value = parse_number(amount, 0.01, 1000000)
+    if kind not in ("sale", "cost") or value is None:
+        return RedirectResponse(
+            "/dashboard?msg=" + quote_plus(
+                SIM_STRINGS[lang]["invalid_number"]),
+            status_code=303)
     with db.conn() as c:
         cand = c.execute(
             "SELECT id, name FROM candidates WHERE id=? AND user_id=?",
@@ -1716,7 +2470,8 @@ def record_money(request: Request, candidate_id: int = Form(...),
         if lang == "pt" else \
         ("Sale recorded" if kind == "sale" else "Cost recorded")
     return RedirectResponse(
-        "/dashboard?msg=" + quote_plus(f"{label}: ${value:.2f}."),
+        "/dashboard?msg=" + quote_plus(
+            f"{label}: {money(lang, value)}."),
         status_code=303)
 
 
@@ -1727,7 +2482,44 @@ def connect_store(request: Request, domain: str = Form(...),
     if redirect:
         return redirect
     plan = plan_of(user)
-    domain = domain.strip().lower().replace("https://", "").rstrip("/")
+    lang = user.get("lang") if user.get("lang") in DASH_STRINGS else "pt"
+    domain = domain.strip().lower()
+    domain = re.sub(r"^https?://", "", domain).split("/")[0].rstrip(".")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.myshopify\.com",
+                        domain):
+        return RedirectResponse(
+            "/dashboard?msg=" + quote_plus(
+                "Endereço de loja inválido. Use o endereço "
+                "minhaloja.myshopify.com da sua Shopify."
+                if lang == "pt" else
+                "Invalid store address. Use your "
+                "yourstore.myshopify.com Shopify address."),
+            status_code=303)
+    access_token = access_token.strip()
+    if access_token and not encryption_configured():
+        # Fail-closed: sem chave de criptografia, token não é
+        # gravado de jeito nenhum (nem em claro, nem derivado).
+        log.warning("conexão de loja recusada: criptografia não "
+                    "configurada no servidor")
+        return RedirectResponse(
+            "/dashboard?msg=" + quote_plus(
+                "A conexão segura da loja ainda não está configurada "
+                "neste servidor, então não guardamos sua chave. "
+                f"Fale com o suporte: {SUPPORT_EMAIL}."
+                if lang == "pt" else
+                "Secure store connection is not configured on this "
+                "server yet, so we did not store your key. "
+                f"Contact support: {SUPPORT_EMAIL}."),
+            status_code=303)
+    try:
+        token_enc = encrypt_secret(access_token)
+    except EncryptionNotConfigured:
+        return RedirectResponse(
+            "/dashboard?msg=" + quote_plus(
+                "A conexão segura da loja ainda não está configurada "
+                "neste servidor, então não guardamos sua chave. "
+                f"Fale com o suporte: {SUPPORT_EMAIL}."),
+            status_code=303)
     with db.conn() as c:
         count = c.execute(
             "SELECT COUNT(*) AS n FROM stores WHERE user_id=?",
@@ -1744,7 +2536,7 @@ def connect_store(request: Request, domain: str = Form(...),
             " VALUES (?,?,?,?,?)"
             " ON CONFLICT(user_id, platform, domain)"
             " DO UPDATE SET access_token_enc=excluded.access_token_enc, status='connected'",
-            (user["id"], "shopify", domain, encrypt_secret(access_token),
+            (user["id"], "shopify", domain, token_enc,
              db.now_iso()),
         )
     return RedirectResponse("/dashboard?msg=Loja+conectada.", status_code=303)
@@ -1760,7 +2552,10 @@ def checkout_url(plan: str, lang: str) -> str:
     cobrança nem liberamos plano sem pagamento confirmado.
     """
     provider = "STRIPE" if lang == "en" else "MP"
-    return os.getenv(f"CHECKOUT_{provider}_{plan.upper()}", "")
+    url = os.getenv(f"CHECKOUT_{provider}_{plan.upper()}", "").strip()
+    # Link de pagamento só https: http configurado por engano não
+    # vira redirect do cliente.
+    return url if url.startswith("https://") else ""
 
 
 @app.get("/billing/checkout")
@@ -1805,7 +2600,7 @@ def billing_checkout(request: Request, plan: str = "starter"):
         "Try again" if lang == "en" else "Tentar de novo"}</a>
     <a href="/dashboard">{
         "Back to my dashboard" if lang == "en" else "Voltar ao painel"
-    }</a></p>""", lang)
+    }</a></p>""", lang, user=user)
     if created:
         url, external_id, _provider = created
         if external_id:
@@ -1824,7 +2619,8 @@ def billing_checkout(request: Request, plan: str = "starter"):
     <p class="mut">O link de pagamento deste plano ainda está sendo configurado.
     Seu pedido ficou registrado como pendente e nenhum valor foi cobrado.
     Fale com o suporte: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></p>
-    <p><a href="/dashboard">Voltar ao dashboard</a></p>""", lang)
+    <p><a href="/dashboard">Voltar ao painel</a></p>""", lang,
+                user=user)
 
 
 @app.get("/billing/return", response_class=HTMLResponse)
@@ -1849,7 +2645,8 @@ def billing_return(request: Request, lang: str = ""):
         Assim que ele confirmar, seu plano libera automaticamente — você
         não precisa fazer mais nada. Pode levar alguns minutos.</p>
         <p><a class="btn" href="/dashboard">Ir para o meu painel</a></p></div>"""
-    return page(title, body, lang if lang in ("pt", "en") else "pt")
+    return page(title, body, lang if lang in ("pt", "en") else "pt",
+                user=user)
 
 
 @app.post("/billing/webhook")
@@ -1922,10 +2719,18 @@ def cj_draft(request: Request, candidate_id: int = Form(...),
         cand = c.execute(
             "SELECT * FROM candidates WHERE id=? AND user_id=?",
             (candidate_id, user["id"])).fetchone()
-        if not cand:
-            return RedirectResponse("/dashboard?msg=Produto+nao+encontrado.",
-                                    status_code=303)
-        qty = max(quantity, 1)
+        if not cand or cand["status"] == "archived":
+            return RedirectResponse(
+                "/dashboard?msg=" + quote_plus(
+                    "Produto arquivado não gera pedido novo. "
+                    "Reative o produto antes."),
+                status_code=303)
+        qty = quantity
+        if qty < 1 or qty > 1000:
+            return RedirectResponse(
+                "/dashboard?msg=" + quote_plus(
+                    "Quantidade inválida: informe de 1 a 1000 itens."),
+                status_code=303)
         c.execute(
             "INSERT INTO purchase_orders"
             " (user_id, candidate_id, supplier, quantity, unit_cost, status,"
@@ -2047,7 +2852,9 @@ def cj_confirm(request: Request, order_id: int,
             (status, cj_id, cj_status,
              float(actual) if actual is not None else None,
              str(data.get("trackNumber") or ""),
-             str(data.get("trackingUrl") or ""),
+             (str(data.get("trackingUrl") or "")
+              if str(data.get("trackingUrl") or "").startswith(
+                  "https://") else ""),
              db.now_iso(), db.now_iso(), order_id))
     db.record_usage(user["id"], "cj_order")
     _record_cj_cost(user["id"], order_id, actual)
@@ -2092,7 +2899,12 @@ def cj_refresh(request: Request, order_id: int):
             (_cj_status_map(cj_status, row["status"]), cj_status,
              float(actual) if actual is not None else None,
              str(data.get("trackNumber") or row["tracking_number"] or ""),
-             str(data.get("trackingUrl") or row["tracking_url"] or ""),
+             (str(data.get("trackingUrl") or "")
+              if str(data.get("trackingUrl") or "").startswith(
+                  "https://")
+              else (row["tracking_url"] or ""
+                    if str(row["tracking_url"] or "").startswith(
+                        "https://") else "")),
              db.now_iso(), order_id))
     _record_cj_cost(user["id"], order_id, actual)
     return RedirectResponse("/dashboard?msg=" + quote_plus(
@@ -2106,7 +2918,7 @@ def admin(request: Request):
     if redirect:
         return redirect
     if not user.get("is_admin"):
-        return page("Admin", "<h1>Sem acesso</h1>")
+        return page("Admin", "<h1>Sem acesso</h1>", user=user)
     with db.conn() as c:
         users = [dict(r) for r in c.execute(
             "SELECT id, email, name, plan, plan_status, is_admin, created_at"
@@ -2125,7 +2937,7 @@ def admin(request: Request):
     <p>Usuários <b>{totals['users']}</b> · Pagantes <b>{totals['paid']}</b> ·
     Candidatos <b>{totals['candidates']}</b> · Lojas <b>{totals['stores']}</b></p>
     <div class="card"><table><tr><th>#</th><th>E-mail</th><th>Plano</th><th>Status</th><th></th></tr>
-    {rows}</table></div>""")
+    {rows}</table></div>""", user=user)
 
 
 if __name__ == "__main__":

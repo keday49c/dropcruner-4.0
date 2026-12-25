@@ -28,9 +28,14 @@ def conn():
     path = db_path()
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(path)
+    c = sqlite3.connect(path, timeout=5.0)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
+    # Concorrência sem travar a tela: WAL + espera ocupada de 5s.
+    c.execute("PRAGMA busy_timeout=5000")
+    if path != ":memory:":
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
     try:
         yield c
         c.commit()
@@ -146,6 +151,23 @@ def init_db():
                 period TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS decision_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                candidate_id INTEGER REFERENCES candidates(id),
+                product_name TEXT NOT NULL DEFAULT '',
+                score REAL,
+                verdict TEXT NOT NULL DEFAULT '',
+                budget REAL,
+                suggested_investment REAL,
+                source TEXT NOT NULL DEFAULT 'formula',
+                data_quality TEXT NOT NULL DEFAULT 'estimado',
+                assumptions_json TEXT NOT NULL DEFAULT '{}',
+                economics_json TEXT NOT NULL DEFAULT '{}',
+                simulation_json TEXT NOT NULL DEFAULT '{}',
+                engine_version TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS money_movements (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL REFERENCES users(id),
@@ -191,6 +213,9 @@ def init_db():
             "suggested_investment": "REAL",
             "decision_reason": "TEXT DEFAULT ''",
             "decision_risks": "TEXT DEFAULT ''",
+            # Origem/qualidade dos dados da análise (estimado,
+            # informado, observado ou ausente) visível na tela.
+            "data_source": "TEXT NOT NULL DEFAULT 'estimate'",
         }
         for name, ddl in cand_extra.items():
             if name not in cand_cols:
@@ -246,3 +271,28 @@ def record_brain_call(user_id: int, deployment: str, status: str,
              usage.get("output_tokens"), usage.get("total_tokens"),
              estimated_cost, currency, current_period(), now_iso()),
         )
+
+
+def record_decision(user_id, candidate_id, product_name, score, verdict,
+                    budget, suggested, source, data_quality,
+                    assumptions, economics, simulation,
+                    engine_version):
+    """Snapshot imutável de cada análise (decision ledger): premissas,
+    nota, veredito, orçamento, fonte e versão do motor na época.
+    Histórico do dashboard lê daqui; nunca é reescrito."""
+    import json as _json
+    with conn() as c:
+        cur = c.execute(
+            "INSERT INTO decision_ledger (user_id, candidate_id,"
+            " product_name, score, verdict, budget,"
+            " suggested_investment, source, data_quality,"
+            " assumptions_json, economics_json, simulation_json,"
+            " engine_version, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user_id, candidate_id, product_name, score, verdict,
+             budget, suggested, source, data_quality,
+             _json.dumps(assumptions, ensure_ascii=False, default=str),
+             _json.dumps(economics, ensure_ascii=False, default=str),
+             _json.dumps(simulation, ensure_ascii=False, default=str),
+             engine_version, now_iso()))
+        return cur.lastrowid

@@ -12,7 +12,17 @@
 Regras determinísticas e testáveis; nenhuma promessa de lucro.
 """
 
+import math
 from datetime import datetime, timedelta, timezone
+
+
+def money(lang: str, value: float) -> str:
+    """Moeda pelo idioma: PT em R$ (1.234,56), EN em US$ (1,234.56)."""
+    if lang == "en":
+        return f"US$ {value:,.2f}"
+    text = f"{value:,.2f}".replace(",", "X").replace(".", ",") \
+        .replace("X", ".")
+    return f"R$ {text}"
 
 # Peso por veredito: aposta mais forte pesa mais que testa.
 TIER_WEIGHT = {"aggressive": 1.5, "test": 1.0, "discard": 0.0}
@@ -29,9 +39,12 @@ def split_budget(candidates: list, total: float) -> list:
     Sem produto aproveitável, tudo zero (não inventa aposta).
     """
     try:
-        total = max(0.0, float(total))
+        total = float(total)
     except (TypeError, ValueError):
         total = 0.0
+    if not math.isfinite(total) or total < 0:
+        total = 0.0
+    total = min(total, 1_000_000.0)
     rows = []
     for c in candidates:
         score = float(c.get("pas_score") or 0)
@@ -113,11 +126,13 @@ def build_alerts(candidates: list, movements: list,
                 "candidate_id": c.get("id"), "name": name,
                 "kind": "spent_no_sale",
                 "message": (
-                    f"Você já gastou ${agg['out']:.2f} em “{name}” e "
+                    f"Você já gastou {money(lang, agg['out'])} em "
+                    f"“{name}” e "
                     "ainda não registrou venda. Segure novos gastos "
                     "até vender a primeira."
                     if lang == "pt" else
-                    f"You already spent ${agg['out']:.2f} on “{name}” "
+                    f"You already spent {money(lang, agg['out'])} on "
+                    f"“{name}” "
                     "with no sale recorded yet. Hold new spending "
                     "until the first sale."),
             })
@@ -127,12 +142,16 @@ def build_alerts(candidates: list, movements: list,
                 "kind": "loss",
                 "message": (
                     f"“{name}” está no prejuízo: entrou "
-                    f"${agg['in']:.2f} e saiu ${agg['out']:.2f} "
-                    f"(resultado ${result:.2f}). Considere parar de "
+                    f"{money(lang, agg['in'])} e saiu "
+                    f"{money(lang, agg['out'])} "
+                    f"(resultado {money(lang, result)}). "
+                    "Considere parar de "
                     "investir nesse produto."
                     if lang == "pt" else
-                    f"“{name}” is losing money: ${agg['in']:.2f} in, "
-                    f"${agg['out']:.2f} out (result ${result:.2f}). "
+                    f"“{name}” is losing money: "
+                    f"{money(lang, agg['in'])} in, "
+                    f"{money(lang, agg['out'])} out "
+                    f"(result {money(lang, result)}). "
                     "Consider stopping investment in this product."),
             })
         elif agg["last_sale"] and \

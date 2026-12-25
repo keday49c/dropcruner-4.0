@@ -61,11 +61,41 @@ def _clamp(value, low, high, default):
     return min(max(v, low), high)
 
 
+ECON_FIELDS = ("shipping", "fees", "taxes", "return_reserve", "cpc")
+ECON_CAPS = {"shipping": 100000, "fees": 100000, "taxes": 100000,
+             "return_reserve": 100000, "cpc": 10000}
+
+
+def parse_number(value, low, high):
+    """Número finito dentro do teto, ou None se inválido/fora.
+
+    Aceita vírgula decimal (1.234,56 / 99,90). NaN, infinito,
+    negativo fora do piso e valor acima do teto são recusados —
+    nunca entram na conta em silêncio.
+    """
+    if value is None or str(value).strip() == "":
+        return None
+    text = str(value).strip().replace(" ", "")
+    if "," in text and "." in text:
+        text = text.replace(".", "").replace(",", ".")
+    elif "," in text:
+        text = text.replace(",", ".")
+    try:
+        v = float(text)
+    except ValueError:
+        return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    if v < low or v > high:
+        return None
+    return v
+
+
 def clean_input(raw: dict) -> dict:
     """Limpa e limita os dados do visitante; nunca quebra a tela."""
     price = _clamp(raw.get("price"), 0, 100000, 0)
     cost = _clamp(raw.get("cost"), 0, 100000, 0)
-    return {
+    data = {
         "name": str(raw.get("name") or "").strip()[:80],
         "search_volume": _clamp(raw.get("search_volume"), 0, 100000000, 0),
         "trend_velocity": _clamp(raw.get("trend_velocity"), 0, 100, 50),
@@ -75,6 +105,49 @@ def clean_input(raw: dict) -> dict:
         "shipping_days": int(_clamp(raw.get("shipping_days"), 1, 120, 10)),
         "budget": _clamp(raw.get("budget"), 0, 1000000, 0),
     }
+    # Premissas econômicas ajustáveis (frete/taxas/impostos/reserva/
+    # CPC/CVR): só entram se válidas; senão ficam estimadas.
+    econ = {}
+    for field in ECON_FIELDS:
+        v = parse_number(raw.get(field), 0, ECON_CAPS[field])
+        if v is not None:
+            econ[field] = v
+    cvr_pct = parse_number(raw.get("cvr_percent"), 0.01, 100)
+    if cvr_pct is not None:
+        econ["cvr"] = cvr_pct / 100.0
+    elif raw.get("cvr") is not None:
+        cvr = parse_number(raw.get("cvr"), 0.0001, 1)
+        if cvr is not None:
+            econ["cvr"] = cvr
+    data["econ_overrides"] = econ
+    return data
+
+
+def economics_and_scenarios(data: dict, suggested: float) -> tuple:
+    """Economia unitária + cenários simulados p/ o resultado.
+
+    Contribuição <= 0 = inviável: sem recomendação de investimento
+    e sem cenário. Cenário só com investimento sugerido > 0.
+    """
+    from app.economics import economics_for
+    from app.simulation import monte_carlo
+    if data["price"] <= 0:
+        return None, None
+    try:
+        econ = economics_for(data["price"], data["cost"],
+                             data.get("econ_overrides") or {})
+    except ValueError:
+        return None, None
+    sim = None
+    if econ["viable"] and suggested and suggested > 0:
+        try:
+            sim = monte_carlo(
+                budget=suggested, cpc=float(econ["cpc"]),
+                cvr=float(econ["cvr"]),
+                contribution=float(econ["contribution"]))
+        except ValueError:
+            sim = None
+    return econ, sim
 
 
 def formula_score(data: dict):
@@ -176,7 +249,8 @@ def simple_reason(data: dict, tier: str, lang: str) -> tuple:
     return " ".join(parts), risks[:4]
 
 
-def run_simulation(raw: dict, lang: str = "pt") -> dict:
+def run_simulation(raw: dict, lang: str = "pt",
+                   allow_brain: bool = True) -> dict:
     """Roda a simulação e devolve o resultado pronto pra tela.
 
     Com credencial do cérebro no ambiente, o GPT-6.3 recomenda por
@@ -198,7 +272,7 @@ def run_simulation(raw: dict, lang: str = "pt") -> dict:
     result["reason"], result["risks"] = reason, risks
 
     from app import brain as brain_mod
-    if brain_mod.configured():
+    if allow_brain and brain_mod.configured():
         margin = ((data["price"] - data["cost"]) / data["price"] * 100) \
             if data["price"] > 0 else 0
         try:
@@ -231,6 +305,14 @@ def run_simulation(raw: dict, lang: str = "pt") -> dict:
             })
             if result["tier"] == "discard":
                 result["suggested"] = 0.0
+    # Economia unitária manda no bolso: se não sobra nada por venda,
+    # não recomendamos investir, mesmo com nota boa.
+    econ, sim = economics_and_scenarios(data, result["suggested"])
+    if econ is not None and not econ["viable"]:
+        result["suggested"] = 0.0
+        sim = None
+    result["economics"] = econ
+    result["simulation"] = sim
     return result
 
 
@@ -361,8 +443,19 @@ def _cj_cost(name: str):
     return float(cost), str(first.get("name") or name)
 
 
+OVERRIDE_RANGES = {
+    "price": (0.01, 100000), "cost": (0, 100000),
+    "search_volume": (0, 100000000), "trend_velocity": (0, 100),
+    "saturation": (0, 100), "shipping_days": (1, 120),
+    "shipping": (0, 100000), "fees": (0, 100000),
+    "taxes": (0, 100000), "return_reserve": (0, 100000),
+    "cpc": (0.01, 10000), "cvr_percent": (0.01, 100),
+}
+
+
 def estimate_and_run(name_or_link: str, budget: float = 100,
-                     lang: str = "pt", overrides: dict | None = None) -> dict:
+                     lang: str = "pt", overrides: dict | None = None,
+                     allow_brain: bool = True) -> dict:
     """Nome (ou link) + quanto pode investir -> resultado completo.
 
     O sistema busca/estima o resto. Ajustes manuais opcionais
@@ -383,17 +476,22 @@ def estimate_and_run(name_or_link: str, budget: float = 100,
         data_source = "cj_cost_estimate"
     adjusted = False
     for key, value in (overrides or {}).items():
-        if value is None or value == "" or key not in data:
+        if value is None or str(value).strip() == "":
             continue
-        try:
-            data[key] = float(value)
-            adjusted = True
-        except (TypeError, ValueError):
+        if key not in OVERRIDE_RANGES:
             continue
+        low, high = OVERRIDE_RANGES[key]
+        parsed = parse_number(value, low, high)
+        if parsed is None:
+            # Número inválido/fora do teto: avisa, não ignora calado.
+            raise ValueError(key)
+        data[key] = parsed
+        adjusted = True
     if adjusted:
         data_source = "user_adjusted"
-    data["budget"] = max(float(budget or 0), 0.0)
-    result = run_simulation(data, lang=lang)
+    budget_value = parse_number(budget, 0, 1000000)
+    data["budget"] = budget_value if budget_value is not None else 0.0
+    result = run_simulation(data, lang=lang, allow_brain=allow_brain)
     result["estimate"] = est
     result["data_source"] = data_source
     result["from_link"] = from_link

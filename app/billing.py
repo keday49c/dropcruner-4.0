@@ -35,6 +35,7 @@ import hmac
 import json
 import logging
 import os
+import sqlite3
 import time
 import urllib.parse
 import urllib.request
@@ -176,13 +177,39 @@ def _record_and_apply(provider, event_id, action, email, plan,
                 log.warning("billing %s %s: usuário não encontrado",
                             provider, action)
                 return 404, {"error": "unknown user"}
-        c.execute(
-            "INSERT INTO billing_ledger (provider, event_id, user_id, plan,"
-            " action, status, external_id, amount_cents, currency,"
-            " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (provider, event_id, user["id"] if user else None, plan or "",
-             action, raw_status or "", external_id or "", amount_cents,
-             (currency or "").lower(), db.now_iso()))
+        if action == "cancel":
+            # E-mail sozinho NUNCA cancela: só cancela se o external_id
+            # do evento casar com uma assinatura ATIVA deste usuário
+            # neste provedor. Sem casamento, ignora sem gravar ledger
+            # (o provedor pode reenviar quando o vínculo existir).
+            match = None
+            if external_id:
+                match = c.execute(
+                    "SELECT id FROM subscriptions WHERE user_id=?"
+                    " AND provider=? AND external_id=?"
+                    " AND status='active'",
+                    (user["id"], provider, external_id)).fetchone()
+            if not match:
+                log.warning(
+                    "billing %s cancel ignorado: external_id não casa "
+                    "com assinatura ativa do usuário %s",
+                    provider, user["id"])
+                return 200, {"received": True, "activated": False,
+                             "cancelled": False, "ignored": True}
+        try:
+            c.execute(
+                "INSERT INTO billing_ledger (provider, event_id, user_id,"
+                " plan, action, status, external_id, amount_cents,"
+                " currency, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (provider, event_id, user["id"] if user else None,
+                 plan or "", action, raw_status or "",
+                 external_id or "", amount_cents,
+                 (currency or "").lower(), db.now_iso()))
+        except sqlite3.IntegrityError:
+            # UNIQUE(provider,event_id): entrega repetida em corrida
+            # é duplicado, não erro nem reaplicação.
+            return 200, {"received": True, "duplicate": True,
+                         "activated": False}
         if action == "activate":
             c.execute(
                 "UPDATE users SET plan=?, plan_status='active' WHERE id=?",
@@ -277,12 +304,34 @@ def _stripe_event(data):
 
 
 # ------------------------------------------------------------ Mercado Pago
-def verify_mp_signature(headers, data_id, secret) -> bool:
-    """x-signature do MP: ts=...,v1=HMAC(id:{data.id};request-id:{id};ts:{ts};)"""
+MP_SIGNATURE_TOLERANCE_SECONDS = 300
+
+
+def mp_signature_ts(headers) -> str:
+    header = headers.get("x-signature", "")
+    parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
+    return parts.get("ts", "")
+
+
+def verify_mp_signature(headers, data_id, secret, now=None) -> bool:
+    """x-signature do MP: ts=...,v1=HMAC(id:{data.id};request-id:{id};ts:{ts};)
+
+    Além da assinatura, o ts precisa ser fresco (5 min): notificação
+    antiga capturada não pode ser reaplicada depois.
+    """
     header = headers.get("x-signature", "")
     parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
     ts, sig = parts.get("ts", ""), parts.get("v1", "")
     if not ts or not sig or not data_id:
+        return False
+    try:
+        ts_value = float(ts)
+    except ValueError:
+        return False
+    if ts_value > 1e12:  # MP manda ts em milissegundos
+        ts_value /= 1000.0
+    if abs((now or time.time()) - ts_value) > \
+            MP_SIGNATURE_TOLERANCE_SECONDS:
         return False
     manifest = (f"id:{data_id};"
                 f"request-id:{headers.get('x-request-id', '')};ts:{ts};")
@@ -397,6 +446,9 @@ def create_account_checkout(user, plan, lang, base_url):
                           user["id"])
             raise CheckoutError("stripe checkout failed") from None
         url = session.get("url") or ""
+        if url and not url.startswith("https://"):
+            log.warning("checkout Stripe com url não-https recusado")
+            raise CheckoutError("stripe checkout url not https")
         if not url:
             log.warning("checkout Stripe sem url p/ usuário %s", user["id"])
             raise CheckoutError("stripe checkout without url")
@@ -419,6 +471,9 @@ def create_account_checkout(user, plan, lang, base_url):
                       user["id"])
         raise CheckoutError("mercadopago checkout failed") from None
     url = pre.get("init_point") or pre.get("sandbox_init_point") or ""
+    if url and not url.startswith("https://"):
+        log.warning("assinatura MP com url não-https recusada")
+        raise CheckoutError("mercadopago checkout url not https")
     if not url:
         log.warning("assinatura MP sem init_point p/ usuário %s",
                     user["id"])
@@ -463,15 +518,22 @@ def handle_webhook(raw_body: bytes, headers):
         data_id = str(obj.get("id") or "")
         token = os.getenv("DROPCRUNER_MP_ACCESS_TOKEN", "")
         mp_secret = os.getenv("DROPCRUNER_MP_WEBHOOK_SECRET", "")
+        # Com segredo de webhook, a assinatura é SEMPRE exigida —
+        # mesmo havendo token p/ consultar a API depois.
+        if mp_secret:
+            if not verify_mp_signature(headers, data_id, mp_secret):
+                return 401, {"error": "invalid signature"}
         if token:
             # Payload é só aviso: o estado vale o que a API confirmar.
+            # data_id vai quoted: nunca vira caminho arbitrário.
+            quoted = urllib.parse.quote(data_id, safe="")
             try:
                 if "authorized_payment" in mp_type:
-                    fetched = _mp_fetch(f"/authorized_payments/{data_id}",
-                                        token)
-                    pre = _mp_fetch(
-                        f"/preapproval/{fetched.get('preapproval_id', '')}",
-                        token)
+                    fetched = _mp_fetch(
+                        f"/authorized_payments/{quoted}", token)
+                    pre_id = urllib.parse.quote(
+                        str(fetched.get("preapproval_id", "")), safe="")
+                    pre = _mp_fetch(f"/preapproval/{pre_id}", token)
                     fetched = {**pre, **fetched,
                                "preapproval_plan_id":
                                    pre.get("preapproval_plan_id"),
@@ -480,13 +542,11 @@ def handle_webhook(raw_body: bytes, headers):
                                    pre.get("external_reference")}
                     obj = fetched
                 else:
-                    obj = _mp_fetch(f"/preapproval/{data_id}", token)
+                    obj = _mp_fetch(f"/preapproval/{quoted}", token)
             except Exception:
                 log.exception("falha ao confirmar evento MP na API")
                 return 502, {"error": "provider confirmation failed"}
         elif mp_secret:
-            if not verify_mp_signature(headers, data_id, mp_secret):
-                return 401, {"error": "invalid signature"}
             if not obj.get("status"):
                 # Aviso mínimo sem estado: sem API não dá pra confirmar.
                 return 200, {"received": True, "activated": False,
@@ -496,8 +556,15 @@ def handle_webhook(raw_body: bytes, headers):
         elif not obj.get("status"):
             return 200, {"received": True, "activated": False,
                          "needs_confirmation": True}
-        event_id = str(data.get("id") or
-                       f"mp-{mp_type}-{data_id}-{obj.get('status', '')}")
+        # event_id só de campos assinados (data.id + ts do manifesto),
+        # nunca do id solto do corpo: replay com id trocado continua
+        # duplicado. Sem assinatura (segredo compartilhado interno),
+        # data.id + status confirmado.
+        sig_ts = mp_signature_ts(headers)
+        if sig_ts:
+            event_id = f"mp-{data_id}-{sig_ts}"
+        else:
+            event_id = f"mp-{data_id}-{obj.get('status', '')}"
         norm = _mp_normalize(obj)
         if norm is None:
             return 400, {"error": "unknown plan"}
