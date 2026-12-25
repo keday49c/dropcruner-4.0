@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _tmp = tempfile.mkdtemp(prefix="dropcruner-flow-test-")
+# dev local http: cookie Secure desligado só nos testes
+os.environ["DROPCRUNER_SECURE_COOKIE"] = "0"
 os.environ["DROPCRUNER_APP_DB"] = os.path.join(_tmp, "app.db")
 os.environ["DROPCRUNER_DB_PATH"] = os.path.join(_tmp, "core.db")
 for var in ("DROPCRUNER_AZURE_OPENAI_ENDPOINT",
@@ -91,11 +93,12 @@ def test_fluxo_completo_na_tela():
                  "4. Vigia e avisa pra parar",
                  "Aposta mais forte", "Descarta"):
         assert text in dash.text, text
-    # 3) divisão soma 300: extrai valores da seção (formato $x.xx)
+    # 3) divisão soma 300: extrai valores da seção (R$ x,xx)
     import re
     section = dash.text.split("3. Diz quanto investir")[1] \
         .split("4. Vigia")[0]
-    amounts = [float(v) for v in re.findall(r"\$(\d+\.\d{2})", section)]
+    amounts = [float(v.replace(".", "").replace(",", "."))
+               for v in re.findall(r"R\$ ([\d.]+,\d{2})", section)]
     assert abs(sum(amounts) - 300) < 0.01, amounts
     assert 0.0 in amounts, amounts  # saturado recebe zero
     # 4) registra custo sem venda -> aviso aparece

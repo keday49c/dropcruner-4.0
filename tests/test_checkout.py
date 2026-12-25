@@ -15,6 +15,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _tmp = tempfile.mkdtemp(prefix="dropcruner-checkout-test-")
+# dev local http: cookie Secure desligado só nos testes
+os.environ["DROPCRUNER_SECURE_COOKIE"] = "0"
 os.environ["DROPCRUNER_APP_DB"] = os.path.join(_tmp, "app.db")
 os.environ["DROPCRUNER_DB_PATH"] = os.path.join(_tmp, "core.db")
 os.environ["DROPCRUNER_BILLING_WEBHOOK_SECRET"] = "test-shared-secret"
@@ -187,7 +189,7 @@ def test_webhook_mp_referencia_ativa_conta_certa_email_diferente():
     assert user_row("outra-pessoa@teste.com")["plan"] == "free"
     with db.conn() as conn:
         row = conn.execute(
-            "SELECT user_id FROM billing_ledger WHERE event_id='9201'"
+            "SELECT user_id FROM billing_ledger WHERE event_id='mp-pre-ref-1-authorized'"
         ).fetchone()
     assert row["user_id"] == uid
 

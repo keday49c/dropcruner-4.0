@@ -9,6 +9,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _tmp = tempfile.mkdtemp(prefix="dropcruner-cj-test-")
+# dev local http: cookie Secure desligado só nos testes
+os.environ["DROPCRUNER_SECURE_COOKIE"] = "0"
 os.environ["DROPCRUNER_APP_DB"] = os.path.join(_tmp, "app.db")
 os.environ.pop("DROPCRUNER_CJ_API_KEY", None)
 os.environ.pop("CJ_API_KEY", None)
@@ -106,7 +108,7 @@ def test_envio_ok_idempotente_e_rastreio():
                 "SELECT amount FROM money_movements WHERE external_ref=?",
                 (f"cj-order-{oid}",)).fetchall()
         assert len(mv) == 1 and mv[0]["amount"] == -42.50
-        assert "Saiu <b>$42.50</b>" in c.get("/dashboard").text
+        assert "Saiu <b>R$ 42,50</b>" in c.get("/dashboard").text
         # confirmar de novo não duplica
         creates = [x for x in CALLS if x[1].endswith("createOrder")]
         r = c.post(f"/orders/{oid}/confirm", data=FORM, follow_redirects=True)

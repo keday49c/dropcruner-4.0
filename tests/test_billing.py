@@ -15,6 +15,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _tmp = tempfile.mkdtemp(prefix="dropcruner-billing-test-")
+# dev local http: cookie Secure desligado só nos testes
+os.environ["DROPCRUNER_SECURE_COOKIE"] = "0"
 os.environ["DROPCRUNER_APP_DB"] = os.path.join(_tmp, "app.db")
 os.environ["DROPCRUNER_DB_PATH"] = os.path.join(_tmp, "core.db")
 os.environ["DROPCRUNER_BILLING_WEBHOOK_SECRET"] = "test-shared-secret"
@@ -81,8 +83,10 @@ def test_mp_aprovado_ativa_e_repetido_e_idempotente():
     # mesmo evento de novo: duplicado, sem reaplicar nem duplicar ledger
     again = client.post("/billing/webhook", json=payload, headers=SHARED)
     assert again.json().get("duplicate") is True
+    # event_id vem de campos assinados (data.id+status), não do
+    # id solto do corpo (9001)
     rows = [r for r in ledger_rows("mercadopago")
-            if r["event_id"] == "9001"]
+            if r["event_id"] == "mp-pre-123-authorized"]
     assert len(rows) == 1 and rows[0]["action"] == "activate"
     assert rows[0]["plan"] == "pro" and rows[0]["amount_cents"] == 7990
 
@@ -96,7 +100,7 @@ def test_mp_assinatura_x_signature():
                             "preapproval_plan_id":
                                 "cbc5db9a1d634891bf51c24ad3c6eab1",
                             "payer_email": "mpsig@teste.com"}}
-        ts = "1700000000"
+        ts = str(int(time.time()))  # frescor de 5 min exigido
         manifest = f"id:pre-456;request-id:req-1;ts:{ts};"
         sig = hmac.new(b"mp-webhook-secret", manifest.encode(),
                        hashlib.sha256).hexdigest()

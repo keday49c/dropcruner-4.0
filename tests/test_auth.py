@@ -11,6 +11,8 @@ from urllib.parse import unquote_plus
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _tmp = tempfile.mkdtemp(prefix="dropcruner-auth-test-")
+# dev local http: cookie Secure desligado só nos testes
+os.environ["DROPCRUNER_SECURE_COOKIE"] = "0"
 os.environ["DROPCRUNER_APP_DB"] = os.path.join(_tmp, "app.db")
 os.environ["DROPCRUNER_DB_PATH"] = os.path.join(_tmp, "core.db")
 os.environ.pop("DROPCRUNER_SMTP_HOST", None)
@@ -56,8 +58,11 @@ def test_login_errado_e_logout_get():
     c = TestClient(app, raise_server_exceptions=False)
     assert signup(c, "logout@teste.com").status_code == 303
     assert c.get("/dashboard").status_code == 200
-    # logout por GET (link direto) não pode dar 405
+    # logout é só POST (GET não derruba sessão: anti-CSRF)
     r = c.get("/logout", follow_redirects=False)
+    assert r.status_code == 405
+    assert c.get("/dashboard").status_code == 200
+    r = c.post("/logout", follow_redirects=False)
     assert r.status_code == 303
     r = c.get("/dashboard", follow_redirects=False)
     assert r.status_code == 303 and "/login" in r.headers["location"]

@@ -9,10 +9,14 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _tmp = tempfile.mkdtemp(prefix="dropcruner-app-test-")
+# dev local http: cookie Secure desligado só nos testes
+os.environ["DROPCRUNER_SECURE_COOKIE"] = "0"
 os.environ["DROPCRUNER_APP_DB"] = os.path.join(_tmp, "app.db")
 os.environ["DROPCRUNER_DB_PATH"] = os.path.join(_tmp, "core.db")
 os.environ["DROPCRUNER_BILLING_WEBHOOK_SECRET"] = "test-secret"
-os.environ["DROPCRUNER_ADMIN_EMAIL"] = "admin@teste.com"
+# chave Fernet de teste gerada na hora (não é segredo real)
+from cryptography.fernet import Fernet as _Fernet
+os.environ["DROPCRUNER_ENCRYPTION_KEY"] = _Fernet.generate_key().decode()
 
 from fastapi.testclient import TestClient  # noqa: E402
 from app.main import app  # noqa: E402
@@ -104,6 +108,13 @@ def test_admin():
         "name": "Admin", "email": "admin@teste.com",
         "password": "senha-admin-123", "plan": "free", "lang": "pt",
     })
+    # cadastro nunca concede admin; a conta admin existente é
+    # promovida direto no banco (como a do David em produção)
+    assert "Pagantes" not in admin.get("/admin").text
+    from app import db
+    with db.conn() as c:
+        c.execute("UPDATE users SET is_admin=1 WHERE email=?",
+                  ("admin@teste.com",))
     page = admin.get("/admin")
     assert page.status_code == 200 and "Pagantes" in page.text
 
