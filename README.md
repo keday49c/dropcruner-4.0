@@ -337,3 +337,6 @@ qualidade dos dados e versão do motor) e aparece no histórico do
 dashboard. Produto pode ser arquivado pra liberar quota de ativos
 sem apagar histórico. Testes: `python tests/test_economics.py` e
 `python tests/test_security.py`.
+
+
+Simulador grátis (3 testes, sem cadastro): https://dropcruner.lamayoai.com/simulador
