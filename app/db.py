@@ -133,8 +133,43 @@ def init_db():
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS money_movements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                kind TEXT NOT NULL,
+                amount REAL NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'USD',
+                description TEXT DEFAULT '',
+                external_ref TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(user_id, external_ref)
+            );
             """
         )
+        # Colunas aditivas do pedido ao fornecedor (bancos antigos da
+        # Fase 1 ganham as colunas sem perder dados).
+        cols = {r[1] for r in c.execute("PRAGMA table_info(purchase_orders)")}
+        extra = {
+            "variant_id": "TEXT DEFAULT ''", "sku": "TEXT DEFAULT ''",
+            "customer_name": "TEXT DEFAULT ''",
+            "customer_email": "TEXT DEFAULT ''", "phone": "TEXT DEFAULT ''",
+            "country_code": "TEXT DEFAULT ''", "country": "TEXT DEFAULT ''",
+            "province": "TEXT DEFAULT ''", "city": "TEXT DEFAULT ''",
+            "address": "TEXT DEFAULT ''", "address2": "TEXT DEFAULT ''",
+            "zip": "TEXT DEFAULT ''", "logistic_name": "TEXT DEFAULT ''",
+            "from_country_code": "TEXT DEFAULT 'CN'",
+            "estimated_cost": "REAL", "actual_cost": "REAL",
+            "currency": "TEXT DEFAULT 'USD'",
+            "cj_status": "TEXT DEFAULT ''",
+            "tracking_number": "TEXT DEFAULT ''",
+            "tracking_url": "TEXT DEFAULT ''",
+            "error_message": "TEXT DEFAULT ''",
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "sent_at": "TEXT",
+        }
+        for name, ddl in extra.items():
+            if name not in cols:
+                c.execute(f"ALTER TABLE purchase_orders ADD COLUMN {name} {ddl}")
 
 
 def current_period() -> str:

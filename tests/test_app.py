@@ -58,12 +58,15 @@ def test_fluxo_comercial_completo():
     with db.conn() as c:
         order = dict(c.execute("SELECT * FROM purchase_orders LIMIT 1").fetchone())
     assert order["status"] == "draft" and order["supplier"] == "cj"
-    client.post(f"/orders/{order['id']}/confirm")
+    # sem credencial CJ configurada, confirmar NÃO envia nem finge envio:
+    # o pedido fica guardado como rascunho (envio real em tests/test_cj.py)
+    r = client.post(f"/orders/{order['id']}/confirm", follow_redirects=True)
+    assert "ainda não conectado" in r.text or "Faltam dados" in r.text
     with db.conn() as c:
         status = c.execute(
             "SELECT status FROM purchase_orders WHERE id=?",
             (order["id"],)).fetchone()["status"]
-    assert status == "confirmed"
+    assert status == "draft"
 
     # billing: sem segredo não ativa; com confirmação ativa o Pro
     bad = client.post("/billing/webhook", json={

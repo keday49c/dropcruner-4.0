@@ -181,7 +181,7 @@ Proprietário — DropCruner 4.0 © 2024-2026
 App web multi-tenant em `app/` (conta/login, planos com quota backend,
 dashboard PAS/P&L, conexão Shopify com token criptografado, checkout
 Mercado Pago PT / Stripe EN com ativação só após pagamento confirmado,
-pedido CJ semiautomático e admin). Preços aprovados: Free R$ 0 ·
+pedido ao fornecedor CJ e admin). Preços aprovados: Free R$ 0 ·
 Starter R$ 39,90 · Pro R$ 79,90 · Studio R$ 149,90 (EN US$ 0/9,90/19,90/39,90).
 Plano completo em `PLANO-COMERCIAL-DROPCRUNER.md`.
 
@@ -236,3 +236,21 @@ e-mail vira fallback e referência de conta inexistente não ativa outra
 conta. Sem credencial, o checkout mantém os links estáticos
 `CHECKOUT_*`. Erro do provedor mostra mensagem simples, sem detalhe nem
 segredo. Testes com APIs mockadas: `python tests/test_checkout.py`.
+
+Fornecedor CJ Dropshipping: o pedido nasce como rascunho, o lojista
+completa a entrega e confirma com 1 clique; só então o sistema envia de
+verdade à API CJ 2.0 (`app/cj.py`: `getAccessToken` com `apiKey`,
+header `CJ-Access-Token`, `POST /shopping/order/createOrder` com
+`orderNumber` único `dc-<user>-<pedido>`, consulta em
+`GET /shopping/order/getOrderDetail` para situação/rastreio; valores em
+US$). Criar o pedido na CJ não paga — pagamento lá é passo separado.
+Sem `DROPCRUNER_CJ_API_KEY` (ou `CJ_API_KEY`) no ambiente, nada é
+enviado e a tela diz que o fornecedor ainda não está conectado; erro da
+CJ mantém o rascunho para tentar de novo; pedido já enviado nunca é
+reenviado; o custo real retornado entra no lucro e prejuízo uma vez só;
+quota de pedidos ao fornecedor por plano no mês (Free 10, Starter 100,
+Pro 500, Studio 2000). Testes com API mockada: `python tests/test_cj.py`.
+Para ligar: conta CJ do dono, Apps > Install App > API, depois
+My CJ > Authorization > API > Add API (tipo API Key), gravar a chave só
+no ambiente do servidor (`DROPCRUNER_CJ_API_KEY`, e
+`DROPCRUNER_CJ_EMAIL` se a conta exigir) e reiniciar o app.

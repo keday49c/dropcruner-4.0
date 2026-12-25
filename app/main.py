@@ -4,8 +4,8 @@ DropCruner Comercial — Fase 1 (beta fechado)
 Conta/login, planos com quota backend + ledger, dashboard em linguagem
 simples (nota do produto, lucro e prejuízo, verificações automáticas),
 conexão de loja Shopify, checkout Mercado Pago (PT) / Stripe (EN) com
-ativação só após confirmação, e pedido de compra CJ semiautomático
-(rascunho -> confirmação de 1 clique do cliente).
+ativação só após confirmação, e pedido ao fornecedor CJ (rascunho -> confirmação de 1 clique
+-> envio real à API CJ com credencial própria por ambiente).
 
 Sem promessa de lucro em nenhuma tela: automação, análise e gestão de risco.
 """
@@ -568,7 +568,18 @@ DASH_STRINGS = {
         "verdicts": {"aggressive": "Aposta mais forte", "test": "Testa",
                      "discard": "Descarta"},
         "statuses": {"candidate": "Analisado", "draft": "Aguardando você",
-                     "confirmed": "Confirmado", "connected": "Conectada"},
+                     "sending": "Enviando", "sent": "Enviado ao fornecedor",
+                     "confirmed": "Confirmado pelo fornecedor",
+                     "error": "Não foi enviado — tente de novo",
+                     "shipped": "A caminho", "delivered": "Entregue",
+                     "cancelled": "Cancelado", "connected": "Conectada"},
+        "retry_buy": "Tentar enviar de novo", "refresh": "Atualizar",
+        "tracking": "Rastreio", "real_cost": "Custo real",
+        "supplier_not_connected": "Fornecedor ainda não conectado nesta "
+            "conta: o pedido fica guardado e nada é comprado até conectar.",
+        "fill_order": "Complete os dados da entrega e confirme. O pedido "
+            "só vai ao fornecedor quando você confirmar; o pagamento lá "
+            "é um passo separado.",
     },
     "en": {
         "hello": "Hello", "plan": "Plan",
@@ -609,7 +620,19 @@ DASH_STRINGS = {
         "verdicts": {"aggressive": "Go stronger", "test": "Test it",
                      "discard": "Skip it"},
         "statuses": {"candidate": "Checked", "draft": "Waiting for you",
-                     "confirmed": "Confirmed", "connected": "Connected"},
+                     "sending": "Sending", "sent": "Sent to supplier",
+                     "confirmed": "Confirmed by supplier",
+                     "error": "Not sent — try again",
+                     "shipped": "On its way", "delivered": "Delivered",
+                     "cancelled": "Cancelled", "connected": "Connected"},
+        "retry_buy": "Try sending again", "refresh": "Refresh",
+        "tracking": "Tracking", "real_cost": "Real cost",
+        "supplier_not_connected": "Supplier not connected on this "
+            "account yet: the order stays saved and nothing is bought "
+            "until it is connected.",
+        "fill_order": "Fill in the delivery details and confirm. The "
+            "order only goes to the supplier when you confirm; paying "
+            "there is a separate step.",
     },
 }
 
@@ -635,14 +658,16 @@ def dashboard(request: Request, msg: str = ""):
             (user["id"],))]
 
     money_html = f"<p class='mut'>{t['no_money']}</p>"
-    try:
-        from core.treasury_engine import TreasuryEngine
-        pnl = TreasuryEngine().generate_pnl()
+    with db.conn() as c:
+        mv = c.execute(
+            "SELECT COALESCE(SUM(CASE WHEN amount>0 THEN amount END),0) AS inn,"
+            " COALESCE(SUM(CASE WHEN amount<0 THEN -amount END),0) AS outt,"
+            " COUNT(*) AS n FROM money_movements WHERE user_id=?",
+            (user["id"],)).fetchone()
+    if mv["n"]:
         money_html = "<p>" + t["money_line"].format(
-            net=pnl.net_revenue, costs=pnl.total_costs,
-            profit=pnl.net_profit, n=pnl.transactions_count) + "</p>"
-    except Exception:
-        pass
+            net=mv["inn"], costs=mv["outt"],
+            profit=mv["inn"] - mv["outt"], n=mv["n"]) + "</p>"
 
     def status_label(s):
         return html.escape(t["statuses"].get(s, s or "-"))
@@ -662,13 +687,56 @@ def dashboard(request: Request, msg: str = ""):
         f"<td>{status_label(s['status'])}</td></tr>" for s in stores
     ) or f"<tr><td colspan='3' class='mut'>{t['no_store']}</td></tr>"
 
+    from app import cj as cj_mod
+    cj_connected = cj_mod.configured()
+
+    def order_cell(o):
+        bits = [status_label(o["status"])]
+        if o.get("actual_cost") is not None:
+            bits.append(f"{t['real_cost']}: ${o['actual_cost']:.2f}")
+        if o.get("tracking_number"):
+            link = o.get("tracking_url") or ""
+            bits.append(f"{t['tracking']}: " + (
+                f"<a href='{html.escape(link)}'>{html.escape(o['tracking_number'])}</a>"
+                if link else html.escape(o["tracking_number"])))
+        if o.get("error_message"):
+            bits.append(html.escape(o["error_message"]))
+        return "<br>".join(bits)
+
+    def order_action(o):
+        if o["status"] in ("draft", "error"):
+            if not cj_connected:
+                return f"<span class='mut'>{t['supplier_not_connected']}</span>"
+            v = lambda k: html.escape(str(o.get(k) or ""))
+            btn = t["confirm_buy"] if o["status"] == "draft" else t["retry_buy"]
+            return (
+                f"<details><summary>{btn}</summary>"
+                f"<p class='mut'>{t['fill_order']}</p>"
+                f"<form method='post' action='/orders/{o['id']}/confirm'>"
+                f"<input name='variant_id' placeholder='Variante CJ (vid)' value='{v('variant_id')}'>"
+                f"<input name='sku' placeholder='SKU' value='{v('sku')}'>"
+                f"<input name='customer_name' placeholder='Nome do cliente' required value='{v('customer_name')}'>"
+                f"<input name='customer_email' placeholder='E-mail do cliente' value='{v('customer_email')}'>"
+                f"<input name='phone' placeholder='Telefone' required value='{v('phone')}'>"
+                f"<input name='country_code' placeholder='País (BR)' required value='{v('country_code')}'>"
+                f"<input name='country' placeholder='País por extenso' required value='{v('country')}'>"
+                f"<input name='province' placeholder='Estado' required value='{v('province')}'>"
+                f"<input name='city' placeholder='Cidade' required value='{v('city')}'>"
+                f"<input name='address' placeholder='Endereço' required value='{v('address')}'>"
+                f"<input name='address2' placeholder='Complemento' value='{v('address2')}'>"
+                f"<input name='zip' placeholder='CEP' required value='{v('zip')}'>"
+                f"<input name='logistic_name' placeholder='Forma de envio CJ' required value='{v('logistic_name')}'>"
+                f"<input name='from_country_code' placeholder='Sai de (CN)' value='{v('from_country_code') or 'CN'}'>"
+                f"<button class='btn' type='submit'>{btn}</button></form></details>")
+        if o.get("external_id"):
+            return (f"<form method='post' action='/orders/{o['id']}/refresh'>"
+                    f"<button class='btn btn2' type='submit'>{t['refresh']}</button></form>")
+        return ""
+
     order_rows = "".join(
         f"<tr><td>#{o['id']}</td><td>{html.escape(o['supplier'].upper())}</td>"
-        f"<td>{o['quantity']} × ${o['unit_cost']:.2f}</td><td>{status_label(o['status'])}</td>"
-        + (f"<td><form method='post' action='/orders/{o['id']}/confirm'>"
-           f"<button class='btn' type='submit'>{t['confirm_buy']}</button></form></td>"
-           if o["status"] == "draft" else "<td></td>")
-        + "</tr>"
+        f"<td>{o['quantity']} × ${o['unit_cost']:.2f}</td>"
+        f"<td>{order_cell(o)}</td><td>{order_action(o)}</td></tr>"
         for o in orders
     ) or f"<tr><td colspan='5' class='mut'>{t['no_orders']}</td></tr>"
 
@@ -927,9 +995,57 @@ async def billing_webhook(request: Request):
 
 
 # ---------------------------------------------------------------- CJ
+# Fornecedor CJ Dropshipping: rascunho -> confirmação de 1 clique do
+# lojista -> envio real à API CJ (app/cj.py). Sem credencial própria no
+# ambiente, nada é enviado e a tela diz isso com todas as letras.
+# Criar o pedido na CJ não paga; pagamento lá é passo separado.
+
+CJ_FIELDS = ("variant_id", "sku", "customer_name", "customer_email",
+             "phone", "country_code", "country", "province", "city",
+             "address", "address2", "zip", "logistic_name",
+             "from_country_code")
+CJ_REQUIRED = ("customer_name", "phone", "country_code", "country",
+               "province", "city", "address", "zip", "logistic_name")
+
+
+def _cj_status_map(cj_status: str, current: str) -> str:
+    st = (cj_status or "").upper()
+    if st in ("SHIPPED",):
+        return "shipped"
+    if st in ("DELIVERED",):
+        return "delivered"
+    if st in ("CANCELLED", "CANCELED"):
+        return "cancelled"
+    if st in ("UNPAID", "UNSHIPPED", "PENDING", "PROCESSING"):
+        return "confirmed"
+    return current if current in ("sent", "confirmed") else "sent"
+
+
+def _record_cj_cost(user_id, order_id, amount):
+    """Custo real retornado pela CJ entra no lucro e prejuízo, uma vez
+    só por pedido (external_ref único)."""
+    if amount is None:
+        return
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return
+    if amount <= 0:
+        return
+    with db.conn() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO money_movements"
+            " (user_id, kind, amount, currency, description, external_ref,"
+            "  created_at) VALUES (?,?,?,?,?,?,?)",
+            (user_id, "supplier_cost", -amount, "USD",
+             f"Custo do pedido #{order_id} no fornecedor",
+             f"cj-order-{order_id}", db.now_iso()))
+
+
 @app.post("/orders/cj/draft")
 def cj_draft(request: Request, candidate_id: int = Form(...),
-             quantity: int = Form(1)):
+             quantity: int = Form(1), variant_id: str = Form(""),
+             sku: str = Form("")):
     user, redirect = require_user(request)
     if redirect:
         return redirect
@@ -940,39 +1056,178 @@ def cj_draft(request: Request, candidate_id: int = Form(...),
         if not cand:
             return RedirectResponse("/dashboard?msg=Produto+nao+encontrado.",
                                     status_code=303)
+        qty = max(quantity, 1)
         c.execute(
             "INSERT INTO purchase_orders"
-            " (user_id, candidate_id, supplier, quantity, unit_cost, status, created_at, updated_at)"
-            " VALUES (?,?, 'cj', ?, ?, 'draft', ?, ?)",
-            (user["id"], candidate_id, max(quantity, 1), cand["cost"],
+            " (user_id, candidate_id, supplier, quantity, unit_cost, status,"
+            "  variant_id, sku, estimated_cost, created_at, updated_at)"
+            " VALUES (?,?, 'cj', ?, ?, 'draft', ?, ?, ?, ?, ?)",
+            (user["id"], candidate_id, qty, cand["cost"],
+             variant_id.strip(), sku.strip(), qty * cand["cost"],
              db.now_iso(), db.now_iso()),
         )
     return RedirectResponse(
-        "/dashboard?msg=Rascunho+de+pedido+CJ+criado.+Confirme+para+comprar.",
-        status_code=303)
+        "/dashboard?msg=" + quote_plus(
+            "Pedido guardado. Complete a entrega e confirme para enviar "
+            "ao fornecedor."), status_code=303)
 
 
 @app.post("/orders/{order_id}/confirm")
-def cj_confirm(request: Request, order_id: int):
+def cj_confirm(request: Request, order_id: int,
+               variant_id: str = Form(""), sku: str = Form(""),
+               customer_name: str = Form(""),
+               customer_email: str = Form(""), phone: str = Form(""),
+               country_code: str = Form(""), country: str = Form(""),
+               province: str = Form(""), city: str = Form(""),
+               address: str = Form(""), address2: str = Form(""),
+               zip: str = Form(""), logistic_name: str = Form(""),
+               from_country_code: str = Form("CN")):
     user, redirect = require_user(request)
     if redirect:
         return redirect
+    from app import cj as cj_mod
+    values = {k: (v or "").strip() for k, v in locals().items()
+              if k in CJ_FIELDS}
     with db.conn() as c:
-        order = c.execute(
+        row = c.execute(
             "SELECT * FROM purchase_orders WHERE id=? AND user_id=?",
             (order_id, user["id"])).fetchone()
-        if not order or order["status"] != "draft":
+        if not row:
             return RedirectResponse("/dashboard?msg=Pedido+invalido.",
                                     status_code=303)
-        # Fase 1: confirmação registra a intenção; o envio à API CJ entra
-        # com a credencial CJ do cliente configurada (CJ_API_KEY por tenant).
+        order = dict(row)
+        # Idempotência: já enviado nunca envia de novo.
+        if order["status"] in ("sending", "sent", "confirmed", "shipped",
+                               "delivered") or order.get("external_id"):
+            return RedirectResponse("/dashboard?msg=" + quote_plus(
+                "Este pedido já foi enviado ao fornecedor. Nada foi "
+                "enviado de novo."), status_code=303)
+        # Dados do formulário completam o rascunho (não apaga o que já tem).
+        for k in CJ_FIELDS:
+            if values.get(k):
+                order[k] = values[k]
+        sets = ", ".join(f"{k}=?" for k in CJ_FIELDS)
+        c.execute(f"UPDATE purchase_orders SET {sets}, updated_at=? WHERE id=?",
+                  [order.get(k) or "" for k in CJ_FIELDS]
+                  + [db.now_iso(), order_id])
+
+    missing = [k for k in CJ_REQUIRED if not order.get(k)]
+    if not (order.get("variant_id") or order.get("sku")):
+        missing.append("variant_id")
+    if missing:
+        return RedirectResponse("/dashboard?msg=" + quote_plus(
+            "Faltam dados da entrega ou do produto no fornecedor. "
+            "Complete e confirme de novo — nada foi enviado."),
+            status_code=303)
+    if not cj_mod.configured():
+        return RedirectResponse("/dashboard?msg=" + quote_plus(
+            "Fornecedor ainda não conectado nesta conta. Seu pedido "
+            "ficou guardado e nada foi comprado."), status_code=303)
+    plan = plan_of(user)
+    if db.usage_count(user["id"], "cj_order") >= \
+            plan.get("supplier_orders_month", 10):
+        return RedirectResponse("/dashboard?msg=" + quote_plus(
+            "Você atingiu o limite de pedidos ao fornecedor do seu "
+            "plano neste mês. Nada foi enviado."), status_code=303)
+
+    # Trava anti-duplo-clique: só um envio por pedido.
+    with db.conn() as c:
+        cur = c.execute(
+            "UPDATE purchase_orders SET status='sending',"
+            " attempts=attempts+1, error_message='', updated_at=?"
+            " WHERE id=? AND status IN ('draft','error')",
+            (db.now_iso(), order_id))
+        claimed = cur.rowcount == 1
+    if not claimed:
+        return RedirectResponse("/dashboard?msg=" + quote_plus(
+            "Este pedido já está sendo enviado. Nada foi enviado de novo."),
+            status_code=303)
+
+    order["order_number"] = f"dc-{user['id']}-{order_id}"
+    try:
+        data = cj_mod.get_client().create_order(order)
+    except cj_mod.CJNotConfigured:
+        with db.conn() as c:
+            c.execute("UPDATE purchase_orders SET status='draft',"
+                      " updated_at=? WHERE id=?", (db.now_iso(), order_id))
+        return RedirectResponse("/dashboard?msg=" + quote_plus(
+            "Fornecedor ainda não conectado nesta conta. Seu pedido "
+            "ficou guardado e nada foi comprado."), status_code=303)
+    except Exception as e:  # erro não perde o rascunho; pode tentar de novo
+        msg = str(e) if isinstance(e, cj_mod.CJError) else (
+            "Não conseguimos falar com o fornecedor agora. Seu pedido "
+            "ficou guardado; tente de novo em alguns minutos.")
+        log.exception("envio CJ pedido %s falhou", order_id)
+        with db.conn() as c:
+            c.execute("UPDATE purchase_orders SET status='error',"
+                      " error_message=?, updated_at=? WHERE id=?",
+                      (msg, db.now_iso(), order_id))
+        return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
+                                status_code=303)
+
+    cj_id = str(data.get("orderId") or data.get("cjOrderId")
+                or data.get("orderNum") or "")
+    cj_status = str(data.get("orderStatus") or "")
+    actual = data.get("orderAmount")
+    status = _cj_status_map(cj_status, "sent")
+    with db.conn() as c:
         c.execute(
-            "UPDATE purchase_orders SET status='confirmed', updated_at=? WHERE id=?",
-            (db.now_iso(), order_id),
-        )
-    return RedirectResponse(
-        "/dashboard?msg=Pedido+confirmado.+Envio+ao+fornecedor+na+fila.",
+            "UPDATE purchase_orders SET status=?, external_id=?,"
+            " cj_status=?, actual_cost=?, tracking_number=?,"
+            " tracking_url=?, sent_at=?, updated_at=? WHERE id=?",
+            (status, cj_id, cj_status,
+             float(actual) if actual is not None else None,
+             str(data.get("trackNumber") or ""),
+             str(data.get("trackingUrl") or ""),
+             db.now_iso(), db.now_iso(), order_id))
+    db.record_usage(user["id"], "cj_order")
+    _record_cj_cost(user["id"], order_id, actual)
+    return RedirectResponse("/dashboard?msg=" + quote_plus(
+        "Pedido enviado ao fornecedor. O pagamento lá é um passo "
+        "separado; acompanhe a situação e o rastreio aqui."),
         status_code=303)
+
+
+@app.post("/orders/{order_id}/refresh")
+def cj_refresh(request: Request, order_id: int):
+    user, redirect = require_user(request)
+    if redirect:
+        return redirect
+    from app import cj as cj_mod
+    with db.conn() as c:
+        row = c.execute(
+            "SELECT * FROM purchase_orders WHERE id=? AND user_id=?",
+            (order_id, user["id"])).fetchone()
+    if not row or not row["external_id"]:
+        return RedirectResponse("/dashboard?msg=Pedido+invalido.",
+                                status_code=303)
+    if not cj_mod.configured():
+        return RedirectResponse("/dashboard?msg=" + quote_plus(
+            "Fornecedor ainda não conectado nesta conta."),
+            status_code=303)
+    try:
+        data = cj_mod.get_client().get_order(row["external_id"])
+    except Exception as e:
+        msg = str(e) if isinstance(e, cj_mod.CJError) else (
+            "Não conseguimos falar com o fornecedor agora. Tente de novo "
+            "em alguns minutos.")
+        return RedirectResponse("/dashboard?msg=" + quote_plus(msg),
+                                status_code=303)
+    cj_status = str(data.get("orderStatus") or "")
+    actual = data.get("orderAmount")
+    with db.conn() as c:
+        c.execute(
+            "UPDATE purchase_orders SET status=?, cj_status=?,"
+            " actual_cost=COALESCE(?, actual_cost), tracking_number=?,"
+            " tracking_url=?, updated_at=? WHERE id=?",
+            (_cj_status_map(cj_status, row["status"]), cj_status,
+             float(actual) if actual is not None else None,
+             str(data.get("trackNumber") or row["tracking_number"] or ""),
+             str(data.get("trackingUrl") or row["tracking_url"] or ""),
+             db.now_iso(), order_id))
+    _record_cj_cost(user["id"], order_id, actual)
+    return RedirectResponse("/dashboard?msg=" + quote_plus(
+        "Situação do pedido atualizada."), status_code=303)
 
 
 # ---------------------------------------------------------------- admin

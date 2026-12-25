@@ -13,6 +13,7 @@ PLANS = {
         "active_products": 10,
         "pas_analyses_month": 20,
         "agent_cycles": "manual",
+        "supplier_orders_month": 10,
     },
     "starter": {
         "name": "Starter",
@@ -22,6 +23,7 @@ PLANS = {
         "active_products": 50,
         "pas_analyses_month": 200,
         "agent_cycles": "daily",
+        "supplier_orders_month": 100,
     },
     "pro": {
         "name": "Pro",
@@ -31,6 +33,7 @@ PLANS = {
         "active_products": 300,
         "pas_analyses_month": 1000,
         "agent_cycles": "6h",
+        "supplier_orders_month": 500,
     },
     "studio": {
         "name": "Studio",
@@ -40,6 +43,7 @@ PLANS = {
         "active_products": 1000,
         "pas_analyses_month": 5000,
         "agent_cycles": "continuous",
+        "supplier_orders_month": 2000,
     },
 }
 
