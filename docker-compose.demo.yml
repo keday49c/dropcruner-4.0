@@ -1,0 +1,9 @@
+# One-command simulator demo:  docker compose -f docker-compose.demo.yml up --build
+# Then open http://localhost:8790/simulator  (PT: http://localhost:8790/simulador)
+services:
+  dropcruner-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile.demo
+    ports:
+      - "8790:8790"
