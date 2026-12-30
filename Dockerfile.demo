@@ -1,0 +1,22 @@
+# Demo image: runs the web server + public simulator, no API keys required.
+# The original Dockerfile (agent cycle via main.py) is unchanged.
+FROM python:3.11-slim
+
+WORKDIR /app
+ENV PYTHONPATH=/app PYTHONUNBUFFERED=1 \
+    DROPCRUNER_PORT=8790 DROPCRUNER_SECURE_COOKIE=0 \
+    DROPCRUNER_APP_DB=/tmp/dropcruner-app.db \
+    DROPCRUNER_DB_PATH=/tmp/dropcruner-core.db
+
+COPY requirements-demo.txt .
+RUN pip install --no-cache-dir -r requirements-demo.txt
+
+COPY app ./app
+COPY core ./core
+COPY config ./config
+COPY run_app.py .
+
+EXPOSE 8790
+HEALTHCHECK --interval=15s --timeout=5s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/health', timeout=4)"
+CMD ["python", "run_app.py"]
