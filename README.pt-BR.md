@@ -24,6 +24,10 @@ pip install -r requirements-demo.txt
 python run_app.py   # http://localhost:8790/simulador
 ```
 
+## Executável / instalador
+
+Não há executável nem instalador para baixar. O DropCruner é um projeto de código-fonte: rode a demonstração do simulador com o comando Docker acima (ou a partir do código com Python) e explore o código completo a partir daí.
+
 ## O que ele faz
 
 - **Simulador de decisão** (`app/simulator.py`): três exemplos prontos ou seus próprios números; nota de 0 a 100, veredito (*Aposta mais forte / Testa / Descarta*), investimento sugerido com teto rígido no máximo que você informou, motivos e riscos em linguagem simples.
